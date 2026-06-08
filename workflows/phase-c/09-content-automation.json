@@ -1,0 +1,276 @@
+{
+  "name": "PHASE C-9 — Content Automation Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "axom/content-gen",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "ca-webhook-001",
+      "name": "Content Request Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 400],
+      "webhookId": "axom-content-gen-v1",
+      "credentials": {
+        "httpHeaderAuth": { "id": "axom-webhook-secret", "name": "Axom Webhook Secret" }
+      },
+      "notes": "Receives: { contentType, topic, targetAudience, tone, keywords[], wordCount, clientId, projectId, additionalInstructions }"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"success\": true, \"message\": \"Content generation started\"}",
+        "options": { "responseCode": 202 }
+      },
+      "id": "ca-ack-002",
+      "name": "Acknowledge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [460, 240]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body;\n\nconst validTypes = ['blog_post', 'social_media', 'email_campaign', 'landing_page', 'case_study', 'press_release', 'newsletter'];\n\nif (!body.contentType) throw new Error('contentType is required');\nif (!validTypes.includes(body.contentType)) {\n  throw new Error(`Invalid contentType. Must be one of: ${validTypes.join(', ')}`);\n}\nif (!body.topic) throw new Error('topic is required');\n\nreturn [{\n  json: {\n    contentType: body.contentType,\n    topic: body.topic,\n    targetAudience: body.targetAudience || 'Business owners and marketing professionals',\n    tone: body.tone || 'professional',\n    keywords: body.keywords || [],\n    wordCount: body.wordCount || 1000,\n    clientId: body.clientId || null,\n    projectId: body.projectId || null,\n    additionalInstructions: body.additionalInstructions || '',\n    requestedBy: body.requestedBy || 'system'\n  }\n}];"
+      },
+      "id": "ca-validate-003",
+      "name": "Validate & Prepare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 480]
+    },
+    {
+      "parameters": {
+        "jsCode": "const req = $input.first().json;\n\n// Build content type specific system prompts\nconst systemPrompts = {\n  blog_post: `You are an expert SEO content writer specializing in digital agency services. Write engaging, well-structured blog posts that:\n- Use the target keywords naturally (1-2% density)\n- Include H2/H3 headers for readability\n- Provide genuine value and actionable insights\n- End with a strong call-to-action\n- Are optimized for featured snippets\n\nFormat: Return complete HTML-formatted blog post with title, meta description, content, and suggested tags.`,\n  \n  social_media: `You are a social media expert for B2B digital agencies. Create a 5-post social media series that:\n- Platform-optimized (LinkedIn, Twitter/X, Instagram)\n- Includes hooks, value, and CTAs\n- Uses relevant hashtags (5-10 per post)\n- Drives engagement and brand awareness\n\nFormat: Return JSON with { posts: [{ platform, content, hashtags, imagePrompt }] }`,\n  \n  email_campaign: `You are an expert email marketing specialist. Write a 3-email nurture sequence that:\n- Subject lines with >30% open rate potential\n- Preview text optimized for mobile\n- Personal, conversational tone\n- Clear single CTA per email\n- Follows CAN-SPAM compliance\n\nFormat: Return JSON with { emails: [{ subject, preview, body, cta }] }`,\n  \n  landing_page: `You are a conversion optimization expert. Write landing page copy that:\n- Opens with a powerful headline addressing pain points\n- Uses the PAS framework (Problem-Agitate-Solution)\n- Includes social proof placeholders\n- Has benefit-focused bullet points\n- Ends with urgency-driven CTA\n\nFormat: Return JSON with { headline, subheadline, hero, benefits, socialProof, cta, faqs }`,\n  \n  case_study: `You are a B2B case study writer. Create a compelling case study that:\n- Follows the Challenge-Solution-Results framework\n- Includes specific metrics and outcomes\n- Tells a compelling story\n- Is 600-800 words\n\nFormat: Return JSON with { title, summary, client, challenge, solution, results, quote, cta }`,\n  \n  press_release: `You are a PR expert. Write a professional press release following AP style:\n- Inverted pyramid structure\n- Strong news hook in first paragraph\n- Includes boilerplate and contact info\n\nFormat: Return complete press release as HTML string.`,\n  \n  newsletter: `You are an expert newsletter writer. Create an engaging newsletter that:\n- Has a compelling subject line and preview text\n- Opens with a personal note/story\n- Includes 3-4 value sections\n- Has clear section headers\n- Ends with subscriber engagement prompt\n\nFormat: Return complete HTML newsletter.`\n};\n\nreturn [{\n  json: {\n    ...req,\n    systemPrompt: systemPrompts[req.contentType] || systemPrompts.blog_post\n  }\n}];"
+      },
+      "id": "ca-build-prompt-004",
+      "name": "Build Content Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 480]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": { "__rl": true, "value": "gpt-4o", "mode": "list" },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "={{ $json.systemPrompt }}"
+            },
+            {
+              "role": "user",
+              "content": "=Create {{ $json.contentType.replace('_', ' ') }} content:\n\nTopic: {{ $json.topic }}\nTarget Audience: {{ $json.targetAudience }}\nTone: {{ $json.tone }}\nTarget Word Count: {{ $json.wordCount }} words\nKeywords to include: {{ $json.keywords.join(', ') || 'None specified' }}\n\n{{ $json.additionalInstructions ? 'Additional Instructions: ' + $json.additionalInstructions : '' }}\n\nCreate high-quality, original content. Do not use placeholder text or [BRAND NAME] — use 'Axom' as the agency name."
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.7,
+          "maxTokens": 4096
+        }
+      },
+      "id": "ca-ai-generate-005",
+      "name": "AI Generate Content",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [900, 480],
+      "credentials": {
+        "openAiApi": { "id": "openai-credentials", "name": "Axom OpenAI" }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 30000
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": { "__rl": true, "value": "gpt-4o-mini", "mode": "list" },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an SEO optimization expert. Review content and provide SEO improvements.\n\nOutput JSON:\n{\n  \"seoScore\": 0-100,\n  \"readabilityScore\": 0-100,\n  \"keywordDensity\": { \"keyword\": percentage },\n  \"suggestedTitle\": \"string\",\n  \"metaDescription\": \"string (max 155 chars)\",\n  \"suggestedTags\": [\"string\"],\n  \"improvements\": [\"string\"],\n  \"wordCount\": number\n}"
+            },
+            {
+              "role": "user",
+              "content": "=Analyze this {{ $('Validate & Prepare').first().json.contentType }} content for SEO:\n\nTarget Keywords: {{ $('Validate & Prepare').first().json.keywords.join(', ') }}\n\nContent (first 2000 chars):\n{{ ($('AI Generate Content').first().json.message?.content || '').substring(0, 2000) }}\n\nReturn ONLY JSON."
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2,
+          "maxTokens": 512,
+          "response": { "format": "json_object" }
+        }
+      },
+      "id": "ca-seo-review-006",
+      "name": "AI SEO Review",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [1120, 380],
+      "credentials": {
+        "openAiApi": { "id": "openai-credentials", "name": "Axom OpenAI" }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const reqData = $('Validate & Prepare').first().json;\nconst contentRaw = $('AI Generate Content').first().json;\nconst seoRaw = $('AI SEO Review').first().json;\n\n// Extract generated content\nconst generatedContent = contentRaw.message?.content || contentRaw.choices?.[0]?.message?.content || '';\nconst tokensUsed = (contentRaw.usage?.total_tokens || 0) + (seoRaw.usage?.total_tokens || 0);\n\n// Parse SEO review\nlet seoData = {};\ntry {\n  const seoContent = seoRaw.message?.content || seoRaw.choices?.[0]?.message?.content || '{}';\n  seoData = typeof seoContent === 'string' ? JSON.parse(seoContent) : seoContent;\n} catch(e) {}\n\n// Determine if content needs task creation in project\nconst hasProject = !!reqData.projectId;\n\nreturn [{\n  json: {\n    contentType: reqData.contentType,\n    topic: reqData.topic,\n    generatedContent,\n    seoData,\n    tokensUsed,\n    clientId: reqData.clientId,\n    projectId: reqData.projectId,\n    hasProject,\n    requestedBy: reqData.requestedBy,\n    wordCount: seoData.wordCount || generatedContent.split(' ').length,\n    suggestedTitle: seoData.suggestedTitle || reqData.topic,\n    metaDescription: seoData.metaDescription || '',\n    suggestedTags: seoData.suggestedTags || reqData.keywords,\n    generatedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "ca-compile-007",
+      "name": "Compile Content Package",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 480]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/auth/login",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"email\": \"{{ $env.AXOM_SERVICE_EMAIL }}\", \"password\": \"{{ $env.AXOM_SERVICE_PASSWORD }}\"}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "ca-auth-008",
+      "name": "Authenticate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1560, 480],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.hasProject }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equal" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "ca-has-project-009",
+      "name": "Has Project?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1780, 480]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/projects/{{ $json.projectId }}/tasks",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Authorization", "value": "=Bearer {{ $('Authenticate').first().json.data.tokens.accessToken }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  title: 'Content Review: ' + $json.suggestedTitle,\n  description: 'AI-generated ' + $json.contentType + ' content ready for review and publishing.\\n\\nSEO Score: ' + ($json.seoData.seoScore || 'N/A') + '/100\\nWord Count: ' + $json.wordCount + '\\nMeta Description: ' + $json.metaDescription,\n  status: 'todo',\n  priority: 'medium',\n  tags: ['content', $json.contentType, 'review-needed'],\n  column: 'Review',\n  milestone: 'Content Production'\n}) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "ca-create-task-010",
+      "name": "Create Content Review Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2000, 380],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM_EMAIL }}",
+        "toEmail": "content@axom.agency",
+        "subject": "=✍️ New Content Ready: {{ $json.contentType.replace('_', ' ').toUpperCase() }} — {{ $json.suggestedTitle }}",
+        "emailType": "html",
+        "message": "=<h2>AI-Generated Content Package Ready</h2>\n<table border='1' cellpadding='8' style='border-collapse:collapse;font-family:sans-serif;'>\n  <tr><td><strong>Type</strong></td><td>{{ $json.contentType.replace('_', ' ') }}</td></tr>\n  <tr><td><strong>Topic</strong></td><td>{{ $json.topic }}</td></tr>\n  <tr><td><strong>Word Count</strong></td><td>{{ $json.wordCount }} words</td></tr>\n  <tr><td><strong>SEO Score</strong></td><td>{{ $json.seoData.seoScore || 'N/A' }}/100</td></tr>\n  <tr><td><strong>Readability</strong></td><td>{{ $json.seoData.readabilityScore || 'N/A' }}/100</td></tr>\n  <tr><td><strong>Meta Description</strong></td><td>{{ $json.metaDescription }}</td></tr>\n  <tr><td><strong>Suggested Tags</strong></td><td>{{ $json.suggestedTags.join(', ') }}</td></tr>\n</table>\n<h3>SEO Improvements Suggested</h3>\n<ul>{{ ($json.seoData.improvements || []).map(i => '<li>' + i + '</li>').join('') }}</ul>\n<h3>Generated Content Preview</h3>\n<div style='border:1px solid #e2e8f0;border-radius:8px;padding:16px;background:#f8fafc;max-height:400px;overflow:auto;'>\n{{ $json.generatedContent.substring(0, 2000) }}...\n</div>\n<p><em>Full content attached in project task.</em></p>",
+        "options": {}
+      },
+      "id": "ca-notify-011",
+      "name": "Email Content Team",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [2000, 560],
+      "continueOnFail": true,
+      "credentials": {
+        "smtp": { "id": "smtp-credentials", "name": "Axom SMTP" }
+      }
+    }
+  ],
+  "connections": {
+    "Content Request Webhook": {
+      "main": [
+        [
+          { "node": "Acknowledge", "type": "main", "index": 0 },
+          { "node": "Validate & Prepare", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Validate & Prepare": {
+      "main": [
+        [{ "node": "Build Content Prompt", "type": "main", "index": 0 }]
+      ]
+    },
+    "Build Content Prompt": {
+      "main": [
+        [{ "node": "AI Generate Content", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI Generate Content": {
+      "main": [
+        [{ "node": "AI SEO Review", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI SEO Review": {
+      "main": [
+        [{ "node": "Compile Content Package", "type": "main", "index": 0 }]
+      ]
+    },
+    "Compile Content Package": {
+      "main": [
+        [{ "node": "Authenticate", "type": "main", "index": 0 }]
+      ]
+    },
+    "Authenticate": {
+      "main": [
+        [{ "node": "Has Project?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Has Project?": {
+      "main": [
+        [{ "node": "Create Content Review Task", "type": "main", "index": 0 }],
+        [{ "node": "Email Content Team", "type": "main", "index": 0 }]
+      ]
+    },
+    "Create Content Review Task": {
+      "main": [
+        [{ "node": "Email Content Team", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": "shared-error-handler-001",
+    "timeout": 300
+  },
+  "id": "phase-c-content-automation-009",
+  "tags": ["phase-c", "content", "ai-generation", "seo"]
+}

@@ -1,0 +1,270 @@
+{
+  "name": "PHASE A-3 — Proposal Follow-Up Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "pf-schedule-001",
+      "name": "Daily 9AM Weekdays",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 400],
+      "notes": "Runs Monday–Friday at 9:00 AM (Asia/Kolkata timezone)"
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/auth/login",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"email\": \"{{ $env.AXOM_SERVICE_EMAIL }}\", \"password\": \"{{ $env.AXOM_SERVICE_PASSWORD }}\"}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "pf-auth-002",
+      "name": "Authenticate with Axom",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [460, 400],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/proposals?status=sent&limit=100",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $json.data.tokens.accessToken }}" }
+          ]
+        },
+        "options": { "timeout": 15000 }
+      },
+      "id": "pf-get-proposals-003",
+      "name": "Fetch Sent Proposals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 400],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "const authResp = $('Authenticate with Axom').first().json;\nconst proposalsResp = $input.first().json;\n\nif (!proposalsResp.success) {\n  throw new Error('Failed to fetch proposals: ' + JSON.stringify(proposalsResp));\n}\n\nconst token = authResp.data.tokens.accessToken;\nconst now = new Date();\nconst proposals = proposalsResp.data || [];\n\n// Classify proposals by follow-up urgency\nconst classified = proposals.map(proposal => {\n  const sentAt = new Date(proposal.sentAt);\n  const daysSinceSent = Math.floor((now - sentAt) / (1000 * 60 * 60 * 24));\n  const validUntil = new Date(proposal.validUntil);\n  const daysUntilExpiry = Math.floor((validUntil - now) / (1000 * 60 * 60 * 24));\n  const isViewed = !!proposal.viewedAt;\n  const isExpired = validUntil < now;\n\n  // Determine follow-up type\n  let followUpType = null;\n  let priority = 'low';\n\n  if (isExpired) {\n    followUpType = 'expired';\n    priority = 'low';\n  } else if (daysSinceSent >= 7 && daysSinceSent < 8) {\n    followUpType = 'week_followup';\n    priority = 'medium';\n  } else if (daysSinceSent >= 3 && daysSinceSent < 4 && !isViewed) {\n    followUpType = 'not_opened';\n    priority = 'medium';\n  } else if (daysUntilExpiry <= 3 && daysUntilExpiry > 0) {\n    followUpType = 'expiring_soon';\n    priority = 'high';\n  } else if (daysSinceSent >= 14 && daysSinceSent < 15) {\n    followUpType = 'two_week_final';\n    priority = 'high';\n  }\n\n  return {\n    ...proposal,\n    daysSinceSent,\n    daysUntilExpiry,\n    isViewed,\n    isExpired,\n    followUpType,\n    priority,\n    _accessToken: token,\n    needsFollowUp: followUpType !== null\n  };\n}).filter(p => p.needsFollowUp);\n\nconsole.log(`Found ${classified.length} proposals needing follow-up out of ${proposals.length} sent proposals`);\n\nreturn classified.map(p => ({ json: p }));"
+      },
+      "id": "pf-classify-004",
+      "name": "Classify Follow-Up Needs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.needsFollowUp }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equal" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "pf-needs-followup-005",
+      "name": "Needs Follow-Up?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 400]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": { "__rl": true, "value": "gpt-4o-mini", "mode": "list" },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a professional sales follow-up email writer for Axom digital agency. Write personalized, non-pushy follow-up emails that add value.\n\nGuidelines:\n- Subject line: compelling, personalized, max 60 chars\n- Body: 3-4 short paragraphs, conversational tone\n- Include a specific value proposition or insight\n- End with a soft, clear call to action\n- Never sound desperate or pushy\n- Reference the proposal details naturally\n\nOutput JSON: { \"subject\": \"string\", \"body\": \"HTML string\" }"
+            },
+            {
+              "role": "user",
+              "content": "=Write a {{ $json.followUpType }} follow-up email.\n\nProposal Details:\n- Number: {{ $json.proposalNumber }}\n- Title: {{ $json.title }}\n- Total: ${{ $json.total }}\n- Sent: {{ $json.daysSinceSent }} days ago\n- Viewed: {{ $json.isViewed ? 'Yes (viewed at ' + $json.viewedAt + ')' : 'Not opened yet' }}\n- Expires: {{ $json.daysUntilExpiry > 0 ? 'In ' + $json.daysUntilExpiry + ' days' : 'Expired' }}\n\nClient: {{ $json.client?.firstName }} {{ $json.client?.lastName }} at {{ $json.client?.company }}\n\nFollow-up type context:\n- expired: Proposal expired, check if still interested\n- not_opened: Client hasn't viewed the proposal yet\n- week_followup: Standard 1-week check-in\n- expiring_soon: Heads up that proposal expires soon\n- two_week_final: Final follow-up before closing\n\nOutput only JSON."
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.6,
+          "maxTokens": 800,
+          "response": { "format": "json_object" }
+        }
+      },
+      "id": "pf-ai-email-006",
+      "name": "AI Generate Follow-Up Email",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [1340, 360],
+      "credentials": {
+        "openAiApi": { "id": "openai-credentials", "name": "Axom OpenAI" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const proposal = $('Classify Follow-Up Needs').first().json;\nconst aiRaw = $input.first().json;\n\nlet emailContent;\ntry {\n  const content = aiRaw.message?.content || aiRaw.choices?.[0]?.message?.content || '{}';\n  emailContent = typeof content === 'string' ? JSON.parse(content) : content;\n} catch(e) {\n  // Fallback template\n  emailContent = {\n    subject: `Following up on Proposal ${proposal.proposalNumber}`,\n    body: `<p>Hi ${proposal.client?.firstName || 'there'},</p><p>I wanted to follow up on the proposal we sent. Please let us know if you have any questions.</p><p>Best regards,<br>Axom Team</p>`\n  };\n}\n\nreturn [{\n  json: {\n    ...proposal,\n    emailSubject: emailContent.subject,\n    emailBody: emailContent.body,\n    clientEmail: proposal.client?.email\n  }\n}];"
+      },
+      "id": "pf-prepare-email-007",
+      "name": "Prepare Email Content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 360]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.clientEmail }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "notEmpty" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "pf-has-email-008",
+      "name": "Has Client Email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1780, 360]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM_EMAIL }}",
+        "toEmail": "={{ $json.clientEmail }}",
+        "subject": "={{ $json.emailSubject }}",
+        "emailType": "html",
+        "message": "={{ $json.emailBody }}",
+        "options": {}
+      },
+      "id": "pf-send-email-009",
+      "name": "Send Follow-Up Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [2000, 280],
+      "continueOnFail": true,
+      "credentials": {
+        "smtp": { "id": "smtp-credentials", "name": "Axom SMTP" }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/crm/contacts/{{ $json.crmContactId }}/interactions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Authorization", "value": "=Bearer {{ $json._accessToken }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  type: 'email',\n  summary: 'Automated follow-up: ' + $json.followUpType,\n  notes: 'Auto-sent follow-up email via N8N. Subject: ' + $json.emailSubject,\n  outcome: 'Follow-up email sent automatically',\n  conductedAt: new Date().toISOString()\n}) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "pf-log-interaction-010",
+      "name": "Log CRM Interaction",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2000, 460],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Final summary log\nconst proposals = $('Classify Follow-Up Needs').all();\nconst followedUp = proposals.filter(p => p.json.needsFollowUp).length;\n\nconsole.log(`Follow-up run complete. Processed ${followedUp} proposals.`);\n\nreturn [{\n  json: {\n    runAt: new Date().toISOString(),\n    totalProposalsChecked: proposals.length,\n    followUpsSent: followedUp,\n    status: 'completed'\n  }\n}];"
+      },
+      "id": "pf-summary-011",
+      "name": "Log Run Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2220, 460]
+    }
+  ],
+  "connections": {
+    "Daily 9AM Weekdays": {
+      "main": [
+        [{ "node": "Authenticate with Axom", "type": "main", "index": 0 }]
+      ]
+    },
+    "Authenticate with Axom": {
+      "main": [
+        [{ "node": "Fetch Sent Proposals", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Sent Proposals": {
+      "main": [
+        [{ "node": "Classify Follow-Up Needs", "type": "main", "index": 0 }]
+      ]
+    },
+    "Classify Follow-Up Needs": {
+      "main": [
+        [{ "node": "Needs Follow-Up?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Needs Follow-Up?": {
+      "main": [
+        [{ "node": "AI Generate Follow-Up Email", "type": "main", "index": 0 }],
+        [{ "node": "Log Run Summary", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI Generate Follow-Up Email": {
+      "main": [
+        [{ "node": "Prepare Email Content", "type": "main", "index": 0 }]
+      ]
+    },
+    "Prepare Email Content": {
+      "main": [
+        [{ "node": "Has Client Email?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Has Client Email?": {
+      "main": [
+        [{ "node": "Send Follow-Up Email", "type": "main", "index": 0 }],
+        [{ "node": "Log Run Summary", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send Follow-Up Email": {
+      "main": [
+        [{ "node": "Log CRM Interaction", "type": "main", "index": 0 }]
+      ]
+    },
+    "Log CRM Interaction": {
+      "main": [
+        [{ "node": "Log Run Summary", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": "shared-error-handler-001",
+    "timezone": "Asia/Kolkata"
+  },
+  "id": "phase-a-proposal-followup-003",
+  "tags": ["phase-a", "proposals", "follow-up", "email-automation"]
+}

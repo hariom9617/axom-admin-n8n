@@ -1,0 +1,116 @@
+{
+  "name": "SHARED — Global Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "err-trigger-001",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const error = $input.first().json;\n\nconst workflowName = error.workflow?.name || 'Unknown Workflow';\nconst errorMessage = error.execution?.error?.message || 'Unknown error';\nconst errorStack = error.execution?.error?.stack || '';\nconst executionId = error.execution?.id || 'N/A';\nconst nodeError = error.execution?.lastNodeExecuted || 'N/A';\nconst timestamp = new Date().toISOString();\n\nconst slackPayload = {\n  text: `🚨 *N8N Workflow Error Alert*`,\n  blocks: [\n    {\n      type: 'header',\n      text: { type: 'plain_text', text: '🚨 Axom N8N Error Alert' }\n    },\n    {\n      type: 'section',\n      fields: [\n        { type: 'mrkdwn', text: `*Workflow:*\\n${workflowName}` },\n        { type: 'mrkdwn', text: `*Execution ID:*\\n${executionId}` },\n        { type: 'mrkdwn', text: `*Failed Node:*\\n${nodeError}` },\n        { type: 'mrkdwn', text: `*Time:*\\n${timestamp}` }\n      ]\n    },\n    {\n      type: 'section',\n      text: { type: 'mrkdwn', text: `*Error:*\\n\`\`\`${errorMessage}\`\`\`` }\n    },\n    {\n      type: 'actions',\n      elements: [\n        {\n          type: 'button',\n          text: { type: 'plain_text', text: 'View Execution' },\n          url: `${process.env.N8N_EDITOR_BASE_URL}/executions/${executionId}`,\n          style: 'danger'\n        }\n      ]\n    }\n  ]\n};\n\nconst emailBody = `\n<h2>N8N Workflow Error</h2>\n<table border='1' cellpadding='8' style='border-collapse:collapse;'>\n  <tr><td><strong>Workflow</strong></td><td>${workflowName}</td></tr>\n  <tr><td><strong>Execution ID</strong></td><td>${executionId}</td></tr>\n  <tr><td><strong>Failed Node</strong></td><td>${nodeError}</td></tr>\n  <tr><td><strong>Error</strong></td><td>${errorMessage}</td></tr>\n  <tr><td><strong>Time</strong></td><td>${timestamp}</td></tr>\n</table>\n<pre>${errorStack.substring(0, 2000)}</pre>\n`;\n\nreturn [\n  {\n    json: {\n      slackPayload,\n      emailBody,\n      workflowName,\n      errorMessage,\n      executionId,\n      timestamp,\n      logPayload: {\n        action: 'workflow_error',\n        resource: 'n8n_workflow',\n        resourceName: workflowName,\n        description: `N8N workflow error: ${errorMessage}`,\n        metadata: { executionId, nodeError, errorMessage }\n      }\n    }\n  }\n];"
+      },
+      "id": "err-format-002",
+      "name": "Format Error Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "=", "value": "={{ JSON.stringify($json.slackPayload) }}" }
+          ]
+        },
+        "options": { "timeout": 10000 }
+      },
+      "id": "err-slack-003",
+      "name": "Send Slack Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 200],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM_EMAIL }}",
+        "toEmail": "admin@axom.agency",
+        "subject": "🚨 [Axom N8N] Workflow Error: {{ $json.workflowName }}",
+        "emailType": "html",
+        "message": "={{ $json.emailBody }}",
+        "options": {}
+      },
+      "id": "err-email-004",
+      "name": "Send Error Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [680, 380],
+      "continueOnFail": true,
+      "credentials": {
+        "smtp": { "id": "smtp-credentials", "name": "Axom SMTP" }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/activity-logs",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.logPayload) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "err-log-005",
+      "name": "Log to Axom Backend",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 560],
+      "continueOnFail": true,
+      "credentials": {
+        "httpHeaderAuth": { "id": "axom-api-credentials", "name": "Axom API Bearer" }
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [{ "node": "Format Error Payload", "type": "main", "index": 0 }]
+      ]
+    },
+    "Format Error Payload": {
+      "main": [
+        [
+          { "node": "Send Slack Alert", "type": "main", "index": 0 },
+          { "node": "Send Error Email", "type": "main", "index": 0 },
+          { "node": "Log to Axom Backend", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "any"
+  },
+  "id": "shared-error-handler-001",
+  "tags": ["shared", "error-handling", "monitoring"]
+}

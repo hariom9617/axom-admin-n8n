@@ -1,0 +1,201 @@
+{
+  "name": "PHASE C-10 — SEO Reporting & Analysis",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "sr-schedule-001",
+      "name": "Monday 6AM SEO Report",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 400],
+      "notes": "Runs every Monday at 6:00 AM — generates weekly SEO report for all active clients"
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/auth/login",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Content-Type", "value": "application/json" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"email\": \"{{ $env.AXOM_SERVICE_EMAIL }}\", \"password\": \"{{ $env.AXOM_SERVICE_PASSWORD }}\"}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "sr-auth-002",
+      "name": "Authenticate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [460, 400],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/clients?status=active&limit=100",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $json.data.tokens.accessToken }}" }
+          ]
+        },
+        "options": { "timeout": 15000 }
+      },
+      "id": "sr-get-clients-003",
+      "name": "Fetch Active Clients",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const token = $('Authenticate').first().json.data.tokens.accessToken;\nconst clients = $input.first().json.data || [];\n\n// Filter clients that have websites (needed for SEO)\nconst seoClients = clients.filter(c => c.website).map(client => ({\n  clientId: client._id,\n  clientName: `${client.firstName} ${client.lastName}`,\n  clientEmail: client.email,\n  clientCompany: client.company,\n  clientWebsite: client.website,\n  _accessToken: token\n}));\n\nconsole.log(`Found ${seoClients.length} clients with websites for SEO reporting`);\n\nreturn seoClients.map(c => ({ json: c }));"
+      },
+      "id": "sr-filter-004",
+      "name": "Filter SEO Clients",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": { "__rl": true, "value": "gpt-4o", "mode": "list" },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert SEO analyst. Based on the website URL and company information provided, generate a comprehensive SEO analysis report.\n\nNote: Since you cannot access live data, create a realistic, framework-based SEO audit that covers the key areas. Assume typical patterns for the industry.\n\nOutput JSON:\n{\n  \"overallScore\": 0-100,\n  \"technicalSEO\": {\n    \"score\": 0-100,\n    \"issues\": [\"string\"],\n    \"recommendations\": [\"string\"]\n  },\n  \"contentSEO\": {\n    \"score\": 0-100,\n    \"issues\": [\"string\"],\n    \"recommendations\": [\"string\"]\n  },\n  \"onPageSEO\": {\n    \"score\": 0-100,\n    \"issues\": [\"string\"],\n    \"recommendations\": [\"string\"]\n  },\n  \"linkBuilding\": {\n    \"score\": 0-100,\n    \"issues\": [\"string\"],\n    \"recommendations\": [\"string\"]\n  },\n  \"localSEO\": {\n    \"applicable\": true|false,\n    \"score\": 0-100,\n    \"recommendations\": [\"string\"]\n  },\n  \"keywordOpportunities\": [\n    { \"keyword\": \"string\", \"searchVolume\": \"High|Medium|Low\", \"difficulty\": \"Easy|Medium|Hard\", \"intent\": \"informational|commercial|transactional\" }\n  ],\n  \"priorityActions\": [\"string (top 5 actions for this week)\"],\n  \"estimatedTrafficImpact\": \"string\",\n  \"competitorInsights\": \"string\"\n}"
+            },
+            {
+              "role": "user",
+              "content": "=Generate SEO audit for:\n\nCompany: {{ $json.clientCompany }}\nWebsite: {{ $json.clientWebsite }}\nIndustry: Digital/Technology (based on Axom client profile)\n\nCreate a detailed, actionable SEO report. Include specific, realistic recommendations for a business of this type. Focus on opportunities that can show results within 3-6 months.\n\nOutput ONLY JSON."
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.4,
+          "maxTokens": 2500,
+          "response": { "format": "json_object" }
+        }
+      },
+      "id": "sr-ai-audit-005",
+      "name": "AI SEO Audit",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [1120, 400],
+      "credentials": {
+        "openAiApi": { "id": "openai-credentials", "name": "Axom OpenAI" }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 30000
+    },
+    {
+      "parameters": {
+        "jsCode": "const client = $('Filter SEO Clients').first().json;\nconst aiRaw = $input.first().json;\n\nlet seoReport;\ntry {\n  const content = aiRaw.message?.content || aiRaw.choices?.[0]?.message?.content || '{}';\n  seoReport = typeof content === 'string' ? JSON.parse(content) : content;\n} catch(e) {\n  seoReport = { overallScore: 0, technicalSEO: { score: 0, issues: [], recommendations: [] }, priorityActions: ['Manual audit required'] };\n}\n\nconst score = seoReport.overallScore || 0;\nconst scoreEmoji = score >= 80 ? '🟢' : score >= 60 ? '🟡' : '🔴';\nconst weekOf = new Date().toLocaleDateString('en-IN', { dateStyle: 'medium' });\n\n// Build HTML report\nconst keywordRows = (seoReport.keywordOpportunities || []).slice(0, 10).map(k =>\n  `<tr><td>${k.keyword}</td><td>${k.searchVolume}</td><td>${k.difficulty}</td><td>${k.intent}</td></tr>`\n).join('');\n\nconst emailBody = `\n<!DOCTYPE html>\n<html>\n<head><style>\n  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #111; max-width: 700px; margin: 0 auto; }\n  .header { background: linear-gradient(135deg, #0ea5e9, #6366f1); color: white; padding: 24px; border-radius: 8px 8px 0 0; }\n  .score-card { text-align:center; padding: 20px; background: #f8fafc; border: 2px solid #e2e8f0; border-radius: 8px; margin: 20px 0; }\n  .score-big { font-size: 56px; font-weight: 800; }\n  .category { margin: 16px 0; padding: 16px; border: 1px solid #e2e8f0; border-radius: 8px; }\n  .cat-score { float:right; font-weight:700; font-size:18px; }\n  table { width: 100%; border-collapse: collapse; margin: 12px 0; }\n  th { background: #f1f5f9; text-align: left; padding: 8px 12px; font-size: 12px; }\n  td { padding: 8px 12px; border-bottom: 1px solid #e2e8f0; font-size: 13px; }\n  .action { background: #eff6ff; padding: 10px 14px; border-left: 3px solid #3b82f6; margin: 6px 0; border-radius: 0 4px 4px 0; font-size: 13px; }\n</style></head>\n<body>\n<div class='header'>\n  <h1 style='margin:0;'>🔍 Weekly SEO Report</h1>\n  <p style='margin:8px 0 0;opacity:0.9;'>Week of ${weekOf} | ${client.clientCompany}</p>\n  <p style='margin:4px 0 0;opacity:0.8;font-size:14px;'>${client.clientWebsite}</p>\n</div>\n\n<div style='padding:24px;'>\n\n<div class='score-card'>\n  <div style='font-size:24px;'>${scoreEmoji}</div>\n  <div class='score-big' style='color:${score >= 80 ? '#10b981' : score >= 60 ? '#f59e0b' : '#ef4444'};'>${score}</div>\n  <div style='font-size:14px;color:#64748b;'>Overall SEO Score</div>\n</div>\n\n<h2>📊 Category Scores</h2>\n${['technicalSEO', 'contentSEO', 'onPageSEO', 'linkBuilding'].map(cat => `\n<div class='category'>\n  <span class='cat-score' style='color:${(seoReport[cat]?.score || 0) >= 70 ? '#10b981' : '#f59e0b'};'>${seoReport[cat]?.score || 0}/100</span>\n  <strong>${cat.replace(/([A-Z])/g, ' $1').trim()}</strong>\n  <ul style='margin:8px 0 0;'>${(seoReport[cat]?.recommendations || []).slice(0, 3).map(r => '<li style=\"font-size:13px;color:#374151;\">' + r + '</li>').join('')}</ul>\n</div>`).join('')}\n\n<h2>⚡ Priority Actions This Week</h2>\n${(seoReport.priorityActions || []).map(a => `<div class='action'>${a}</div>`).join('')}\n\n<h2>🎯 Keyword Opportunities</h2>\n<table>\n  <tr><th>Keyword</th><th>Volume</th><th>Difficulty</th><th>Intent</th></tr>\n  ${keywordRows}\n</table>\n\n<h2>🏆 Competitor Insights</h2>\n<p style='color:#374151;'>${seoReport.competitorInsights || 'N/A'}</p>\n\n<h2>📈 Estimated Traffic Impact</h2>\n<p style='color:#374151;font-weight:500;'>${seoReport.estimatedTrafficImpact || 'N/A'}</p>\n\n</div>\n</body>\n</html>`;\n\nreturn [{\n  json: {\n    clientId: client.clientId,\n    clientEmail: client.clientEmail,\n    clientCompany: client.clientCompany,\n    clientWebsite: client.clientWebsite,\n    seoReport,\n    emailBody,\n    emailSubject: `${scoreEmoji} SEO Report — ${client.clientCompany} | Score: ${score}/100 | Week of ${weekOf}`,\n    _accessToken: client._accessToken\n  }\n}];"
+      },
+      "id": "sr-build-report-006",
+      "name": "Build SEO Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 400]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM_EMAIL }}",
+        "toEmail": "seo@axom.agency",
+        "subject": "={{ $json.emailSubject }}",
+        "emailType": "html",
+        "message": "={{ $json.emailBody }}",
+        "options": {}
+      },
+      "id": "sr-email-seo-007",
+      "name": "Email SEO Team",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1560, 300],
+      "continueOnFail": true,
+      "credentials": {
+        "smtp": { "id": "smtp-credentials", "name": "Axom SMTP" }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/reports",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Authorization", "value": "=Bearer {{ $json._accessToken }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  name: 'SEO Report — ' + $json.clientCompany + ' — ' + new Date().toLocaleDateString(),\n  type: 'seo_audit',\n  description: 'Auto-generated weekly SEO report',\n  status: 'completed',\n  parameters: { clientId: $json.clientId, website: $json.clientWebsite },\n  data: $json.seoReport,\n  generatedAt: new Date().toISOString()\n}) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "sr-save-report-008",
+      "name": "Save Report to Axom",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1560, 500],
+      "continueOnFail": true
+    }
+  ],
+  "connections": {
+    "Monday 6AM SEO Report": {
+      "main": [
+        [{ "node": "Authenticate", "type": "main", "index": 0 }]
+      ]
+    },
+    "Authenticate": {
+      "main": [
+        [{ "node": "Fetch Active Clients", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Active Clients": {
+      "main": [
+        [{ "node": "Filter SEO Clients", "type": "main", "index": 0 }]
+      ]
+    },
+    "Filter SEO Clients": {
+      "main": [
+        [{ "node": "AI SEO Audit", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI SEO Audit": {
+      "main": [
+        [{ "node": "Build SEO Report", "type": "main", "index": 0 }]
+      ]
+    },
+    "Build SEO Report": {
+      "main": [
+        [
+          { "node": "Email SEO Team", "type": "main", "index": 0 },
+          { "node": "Save Report to Axom", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": "shared-error-handler-001",
+    "timezone": "Asia/Kolkata"
+  },
+  "id": "phase-c-seo-reporting-010",
+  "tags": ["phase-c", "seo", "reporting", "clients"]
+}

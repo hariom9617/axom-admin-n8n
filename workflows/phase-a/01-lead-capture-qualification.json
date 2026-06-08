@@ -1,0 +1,307 @@
+{
+  "name": "PHASE A-1 — Lead Capture & AI Qualification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "axom/lead-capture",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "lc-webhook-001",
+      "name": "Lead Capture Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 400],
+      "webhookId": "axom-lead-capture-v1",
+      "credentials": {
+        "httpHeaderAuth": { "id": "axom-webhook-secret", "name": "Axom Webhook Secret" }
+      },
+      "notes": "Receives: { firstName, lastName, email, phone, company, jobTitle, website, source, notes, budget, projectType, assignedTo }"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"success\": true, \"message\": \"Lead received and queued for qualification\"}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "lc-ack-002",
+      "name": "Acknowledge Immediately",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [460, 240]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body;\n\n// Validate required fields\nconst requiredFields = ['firstName', 'source'];\nconst missing = requiredFields.filter(f => !body[f]);\n\nif (missing.length > 0) {\n  throw new Error(`Missing required fields: ${missing.join(', ')}`);\n}\n\n// Sanitize and normalize\nconst lead = {\n  firstName: (body.firstName || '').trim(),\n  lastName: (body.lastName || '').trim(),\n  email: (body.email || '').toLowerCase().trim(),\n  phone: (body.phone || '').trim(),\n  company: (body.company || '').trim(),\n  jobTitle: (body.jobTitle || '').trim(),\n  website: (body.website || '').trim(),\n  source: body.source || 'website',\n  notes: (body.notes || '').trim(),\n  budget: body.budget || null,\n  projectType: body.projectType || null,\n  assignedTo: body.assignedTo || null,\n  tags: body.tags || [],\n  // Additional context for AI scoring\n  rawData: body\n};\n\nreturn [{ json: lead }];"
+      },
+      "id": "lc-validate-003",
+      "name": "Validate & Sanitize Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 480]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/auth/login",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"email\": \"{{ $env.AXOM_SERVICE_EMAIL }}\", \"password\": \"{{ $env.AXOM_SERVICE_PASSWORD }}\"}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "lc-auth-004",
+      "name": "Authenticate with Axom",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 480],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "const authResp = $input.first().json;\nif (!authResp.success || !authResp.data?.tokens?.accessToken) {\n  throw new Error('Auth failed: ' + JSON.stringify(authResp));\n}\nconst token = authResp.data.tokens.accessToken;\n\n// Pass token forward alongside lead data from node 003\nconst lead = $('Validate & Sanitize Lead').first().json;\n\nreturn [{ json: { ...lead, _accessToken: token } }];"
+      },
+      "id": "lc-merge-005",
+      "name": "Merge Lead + Token",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 480]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": { "__rl": true, "value": "gpt-4o", "mode": "list" },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert B2B sales qualification AI for a digital agency called Axom. Your job is to score leads on a 0-100 scale and classify them.\n\nScoring criteria:\n- Budget signals (20 pts): Has budget info? Realistic budget for project type?\n- Company signals (20 pts): Company size, industry relevance, growth stage\n- Contact quality (20 pts): Decision maker? Professional email? Complete profile?\n- Project fit (20 pts): Does project type align with agency services (web dev, SEO, content, digital marketing)?\n- Urgency signals (20 pts): Timeline mentioned? Active evaluation? Pain points clear?\n\nOutput MUST be valid JSON:\n{\n  \"score\": <0-100>,\n  \"grade\": \"A|B|C|D\",\n  \"qualification\": \"hot|warm|cold|unqualified\",\n  \"reasons\": [\"reason1\", \"reason2\", \"reason3\"],\n  \"suggestedPipelineStage\": \"Discovery|Qualification|Proposal|Negotiation\",\n  \"recommendedActions\": [\"action1\", \"action2\"],\n  \"estimatedDealValue\": <number or null>,\n  \"tags\": [\"tag1\", \"tag2\"],\n  \"summary\": \"2-3 sentence executive summary of this lead\"\n}"
+            },
+            {
+              "role": "user",
+              "content": "=Score and qualify this lead:\n\nName: {{ $json.firstName }} {{ $json.lastName }}\nEmail: {{ $json.email }}\nPhone: {{ $json.phone }}\nCompany: {{ $json.company }}\nJob Title: {{ $json.jobTitle }}\nWebsite: {{ $json.website }}\nSource: {{ $json.source }}\nBudget: {{ $json.budget || 'Not specified' }}\nProject Type: {{ $json.projectType || 'Not specified' }}\nNotes: {{ $json.notes || 'None' }}\n\nReturn ONLY the JSON object, no markdown."
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.3,
+          "maxTokens": 1024,
+          "response": { "format": "json_object" }
+        }
+      },
+      "id": "lc-ai-score-006",
+      "name": "AI Lead Qualification",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [1120, 480],
+      "credentials": {
+        "openAiApi": { "id": "openai-credentials", "name": "Axom OpenAI" }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 30000
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Merge Lead + Token').first().json;\nconst aiRaw = $input.first().json;\n\n// Parse AI response\nlet qualification;\ntry {\n  const content = aiRaw.message?.content || aiRaw.choices?.[0]?.message?.content || '{}';\n  qualification = typeof content === 'string' ? JSON.parse(content) : content;\n} catch(e) {\n  qualification = {\n    score: 50,\n    grade: 'C',\n    qualification: 'warm',\n    reasons: ['AI parsing failed - manual review required'],\n    suggestedPipelineStage: 'Discovery',\n    recommendedActions: ['Manual review needed'],\n    estimatedDealValue: null,\n    tags: [],\n    summary: 'AI qualification failed - please review manually'\n  };\n}\n\nconst score = Math.min(100, Math.max(0, qualification.score || 50));\n\n// Map qualification to lead status\nconst statusMap = {\n  hot: 'qualified',\n  warm: 'contacted',\n  cold: 'new',\n  unqualified: 'disqualified'\n};\nconst leadStatus = statusMap[qualification.qualification] || 'new';\n\n// Build lead create payload\nconst leadPayload = {\n  firstName: lead.firstName,\n  lastName: lead.lastName,\n  email: lead.email,\n  phone: lead.phone,\n  company: lead.company,\n  jobTitle: lead.jobTitle,\n  website: lead.website,\n  source: lead.source,\n  status: leadStatus,\n  score,\n  value: qualification.estimatedDealValue,\n  currency: 'USD',\n  notes: lead.notes,\n  tags: [...(lead.tags || []), ...(qualification.tags || [])],\n  assignedTo: lead.assignedTo,\n  pipeline: 'Main Pipeline',\n  pipelineStage: qualification.suggestedPipelineStage || 'Discovery',\n  nextFollowUpAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()\n};\n\nreturn [{\n  json: {\n    leadPayload,\n    qualification,\n    _accessToken: lead._accessToken,\n    isHighPriority: score >= 70\n  }\n}];"
+      },
+      "id": "lc-build-007",
+      "name": "Build Lead Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 480]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/leads",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Authorization", "value": "=Bearer {{ $json._accessToken }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.leadPayload) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "lc-create-lead-008",
+      "name": "Create Lead in Axom",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1560, 480],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "const createResp = $input.first().json;\nif (!createResp.success || !createResp.data?._id) {\n  throw new Error('Lead creation failed: ' + JSON.stringify(createResp));\n}\n\nconst buildData = $('Build Lead Payload').first().json;\nconst lead = createResp.data;\n\nreturn [{\n  json: {\n    leadId: lead._id,\n    leadEmail: lead.email,\n    leadName: `${lead.firstName} ${lead.lastName}`,\n    leadScore: lead.score,\n    leadStatus: lead.status,\n    company: lead.company,\n    qualification: buildData.qualification,\n    isHighPriority: buildData.isHighPriority,\n    _accessToken: buildData._accessToken\n  }\n}];"
+      },
+      "id": "lc-check-009",
+      "name": "Check Lead Created",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1780, 480]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/crm/contacts",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Authorization", "value": "=Bearer {{ $json._accessToken }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  type: 'lead',\n  firstName: $json.qualification?.firstName || $json.leadName.split(' ')[0],\n  lastName: $json.qualification?.lastName || $json.leadName.split(' ').slice(1).join(' '),\n  email: $json.leadEmail,\n  company: $json.company,\n  referenceId: $json.leadId,\n  referenceModel: 'Lead',\n  tags: $json.qualification?.tags || []\n}) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "lc-crm-010",
+      "name": "Create CRM Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2000, 380],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "high-priority-check",
+              "leftValue": "={{ $json.isHighPriority }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equal" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "lc-priority-if-011",
+      "name": "Is High Priority Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2000, 560]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM_EMAIL }}",
+        "toEmail": "sales@axom.agency",
+        "subject": "=🔥 Hot Lead Alert: {{ $json.leadName }} ({{ $json.company }}) — Score {{ $json.leadScore }}/100",
+        "emailType": "html",
+        "message": "=<h2>🔥 High Priority Lead Captured</h2>\n<table border='1' cellpadding='8' style='border-collapse:collapse;font-family:sans-serif;'>\n  <tr><td><strong>Name</strong></td><td>{{ $json.leadName }}</td></tr>\n  <tr><td><strong>Company</strong></td><td>{{ $json.company }}</td></tr>\n  <tr><td><strong>Score</strong></td><td>{{ $json.leadScore }}/100</td></tr>\n  <tr><td><strong>Grade</strong></td><td>{{ $json.qualification.grade }}</td></tr>\n  <tr><td><strong>Status</strong></td><td>{{ $json.leadStatus }}</td></tr>\n  <tr><td><strong>Pipeline Stage</strong></td><td>{{ $json.qualification.suggestedPipelineStage }}</td></tr>\n  <tr><td><strong>Est. Deal Value</strong></td><td>${{ $json.qualification.estimatedDealValue || 'Unknown' }}</td></tr>\n</table>\n<h3>AI Summary</h3>\n<p>{{ $json.qualification.summary }}</p>\n<h3>Recommended Actions</h3>\n<ul>{{ $json.qualification.recommendedActions?.map(a => '<li>' + a + '</li>').join('') }}</ul>\n<br><a href='{{ $env.AXOM_API_BASE_URL.replace('/api/v1', '') }}/leads/{{ $json.leadId }}' style='background:#6366f1;color:white;padding:10px 20px;border-radius:5px;text-decoration:none;'>View Lead in Axom</a>",
+        "options": {}
+      },
+      "id": "lc-hotlead-email-012",
+      "name": "Hot Lead Alert Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [2220, 460],
+      "continueOnFail": true,
+      "credentials": {
+        "smtp": { "id": "smtp-credentials", "name": "Axom SMTP" }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM_EMAIL }}",
+        "toEmail": "={{ $json.leadEmail }}",
+        "subject": "=Thank you for reaching out, {{ $json.leadName.split(' ')[0] }}!",
+        "emailType": "html",
+        "message": "=<h2>Thank You for Your Interest in Axom!</h2>\n<p>Dear {{ $json.leadName.split(' ')[0] }},</p>\n<p>We've received your inquiry and our team will review your requirements shortly.</p>\n<p>We typically respond within <strong>1-2 business days</strong>.</p>\n<p>In the meantime, feel free to explore our work at <a href='https://axom.agency'>axom.agency</a>.</p>\n<br>\n<p>Best regards,<br>The Axom Team</p>",
+        "options": {}
+      },
+      "id": "lc-ack-email-013",
+      "name": "Send Lead Acknowledgment",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [2220, 660],
+      "continueOnFail": true,
+      "credentials": {
+        "smtp": { "id": "smtp-credentials", "name": "Axom SMTP" }
+      }
+    }
+  ],
+  "connections": {
+    "Lead Capture Webhook": {
+      "main": [
+        [
+          { "node": "Acknowledge Immediately", "type": "main", "index": 0 },
+          { "node": "Validate & Sanitize Lead", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Validate & Sanitize Lead": {
+      "main": [
+        [{ "node": "Authenticate with Axom", "type": "main", "index": 0 }]
+      ]
+    },
+    "Authenticate with Axom": {
+      "main": [
+        [{ "node": "Merge Lead + Token", "type": "main", "index": 0 }]
+      ]
+    },
+    "Merge Lead + Token": {
+      "main": [
+        [{ "node": "AI Lead Qualification", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI Lead Qualification": {
+      "main": [
+        [{ "node": "Build Lead Payload", "type": "main", "index": 0 }]
+      ]
+    },
+    "Build Lead Payload": {
+      "main": [
+        [{ "node": "Create Lead in Axom", "type": "main", "index": 0 }]
+      ]
+    },
+    "Create Lead in Axom": {
+      "main": [
+        [{ "node": "Check Lead Created", "type": "main", "index": 0 }]
+      ]
+    },
+    "Check Lead Created": {
+      "main": [
+        [
+          { "node": "Create CRM Contact", "type": "main", "index": 0 },
+          { "node": "Is High Priority Lead?", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Is High Priority Lead?": {
+      "main": [
+        [{ "node": "Hot Lead Alert Email", "type": "main", "index": 0 }],
+        [{ "node": "Send Lead Acknowledgment", "type": "main", "index": 0 }]
+      ]
+    },
+    "Hot Lead Alert Email": {
+      "main": [
+        [{ "node": "Send Lead Acknowledgment", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": "shared-error-handler-001",
+    "timeout": 300
+  },
+  "id": "phase-a-lead-capture-001",
+  "tags": ["phase-a", "leads", "ai-qualification", "crm"]
+}

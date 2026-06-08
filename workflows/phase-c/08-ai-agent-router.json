@@ -1,0 +1,290 @@
+{
+  "name": "PHASE C-8 — AI Agent Router",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "axom/ai-route",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "ar-webhook-001",
+      "name": "AI Route Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 400],
+      "webhookId": "axom-ai-router-v1",
+      "credentials": {
+        "httpHeaderAuth": { "id": "axom-webhook-secret", "name": "Axom Webhook Secret" }
+      },
+      "notes": "Receives: { prompt, context, requestType, entityId, entityType, userId, organizationId }"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body;\nif (!body.prompt) throw new Error('prompt is required');\n\nreturn [{\n  json: {\n    prompt: body.prompt,\n    context: body.context || {},\n    requestType: body.requestType || 'general',\n    entityId: body.entityId || null,\n    entityType: body.entityType || null,\n    userId: body.userId,\n    organizationId: body.organizationId\n  }\n}];"
+      },
+      "id": "ar-validate-002",
+      "name": "Validate Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 400]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": { "__rl": true, "value": "gpt-4o-mini", "mode": "list" },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an AI routing agent for Axom digital agency. Analyze the user's request and route it to the correct specialized agent.\n\nAvailable agents:\n- sales: Lead scoring, qualification, outreach, CRM insights\n- proposal: Proposal writing, pricing, terms, scope creation\n- seo: SEO analysis, keyword research, ranking strategies\n- content: Blog posts, social media, email copy, marketing content\n- reporting: Data analysis, metrics interpretation, report generation\n- general: Catch-all for requests that don't fit above categories\n\nOutput JSON:\n{\n  \"agentType\": \"sales|proposal|seo|content|reporting|general\",\n  \"confidence\": 0.0-1.0,\n  \"reasoning\": \"string\",\n  \"suggestedModel\": \"gpt-4o|gpt-4o-mini\",\n  \"temperature\": 0.1-0.9,\n  \"systemPromptKey\": \"string (which system prompt to use)\"\n}"
+            },
+            {
+              "role": "user",
+              "content": "=Route this request:\n\nPrompt: {{ $json.prompt }}\nRequest Type: {{ $json.requestType }}\nEntity Type: {{ $json.entityType }}\nContext Keys: {{ Object.keys($json.context || {}).join(', ') }}\n\nOutput ONLY JSON."
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.1,
+          "maxTokens": 256,
+          "response": { "format": "json_object" }
+        }
+      },
+      "id": "ar-classifier-003",
+      "name": "AI Intent Classifier",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [680, 400],
+      "credentials": {
+        "openAiApi": { "id": "openai-credentials", "name": "Axom OpenAI" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const requestData = $('Validate Request').first().json;\nconst aiRaw = $input.first().json;\n\nlet routing;\ntry {\n  const content = aiRaw.message?.content || aiRaw.choices?.[0]?.message?.content || '{}';\n  routing = typeof content === 'string' ? JSON.parse(content) : content;\n} catch(e) {\n  routing = { agentType: 'general', confidence: 0.5, reasoning: 'Routing fallback', suggestedModel: 'gpt-4o-mini', temperature: 0.7 };\n}\n\n// System prompts per agent type\nconst systemPrompts = {\n  sales: `You are an expert B2B sales AI for Axom digital agency. You help with:\n- Lead qualification and scoring (0-100)\n- Sales strategy and objection handling\n- Personalized outreach message drafting\n- Pipeline analysis and recommendations\n- Client relationship insights\nBe concise, data-driven, and actionable.`,\n  \n  proposal: `You are an expert proposal strategist for Axom digital agency. You help with:\n- Creating compelling proposal sections\n- Pricing strategy and justification\n- Scope definition and deliverables\n- Competitive positioning\n- Risk mitigation language\nFocus on value delivery and ROI.`,\n  \n  seo: `You are an expert SEO strategist for Axom digital agency. You help with:\n- Technical SEO audits and recommendations\n- Keyword research and opportunity analysis\n- Content strategy for organic growth\n- Link building strategy\n- Local SEO optimization\nProvide data-backed, actionable SEO guidance.`,\n  \n  content: `You are an expert content strategist and copywriter for Axom digital agency. You help with:\n- Blog post creation and optimization\n- Social media content calendars\n- Email marketing sequences\n- Landing page copy\n- Brand voice development\nCreate engaging, conversion-focused content.`,\n  \n  reporting: `You are an expert data analyst for Axom digital agency. You help with:\n- Interpreting business metrics and KPIs\n- Identifying trends and anomalies\n- Generating executive summaries\n- Recommending data-driven actions\n- Creating performance benchmarks\nProvide clear, actionable insights.`,\n  \n  general: `You are a knowledgeable business assistant for Axom digital agency. Help with any business, marketing, or project management questions. Be helpful, professional, and concise.`\n};\n\nreturn [{\n  json: {\n    ...requestData,\n    routing,\n    systemPrompt: systemPrompts[routing.agentType] || systemPrompts.general,\n    agentType: routing.agentType\n  }\n}];"
+      },
+      "id": "ar-route-004",
+      "name": "Resolve Agent & System Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/auth/login",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"email\": \"{{ $env.AXOM_SERVICE_EMAIL }}\", \"password\": \"{{ $env.AXOM_SERVICE_PASSWORD }}\"}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "ar-auth-005",
+      "name": "Authenticate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1120, 400],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/ai-agents?type={{ $('Resolve Agent & System Prompt').first().json.agentType }}&isActive=true&limit=1",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $json.data.tokens.accessToken }}" }
+          ]
+        },
+        "options": { "timeout": 10000 }
+      },
+      "id": "ar-find-agent-006",
+      "name": "Find Matching Agent in DB",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1340, 400],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const routeData = $('Resolve Agent & System Prompt').first().json;\nconst authResp = $('Authenticate').first().json;\nconst agentResp = $input.first().json;\n\nconst token = authResp.data.tokens.accessToken;\nconst agents = agentResp.data || [];\nconst dbAgent = agents[0] || null;\n\n// If DB agent found, use its execute endpoint\n// Otherwise execute directly via OpenAI\nreturn [{\n  json: {\n    ...routeData,\n    dbAgentId: dbAgent?._id || null,\n    useDbAgent: !!dbAgent,\n    _accessToken: token\n  }\n}];"
+      },
+      "id": "ar-check-agent-007",
+      "name": "Check Agent Available",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.useDbAgent }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equal" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "ar-route-decision-008",
+      "name": "Use DB Agent or Direct?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1780, 400]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/ai-agents/{{ $json.dbAgentId }}/execute",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Authorization", "value": "=Bearer {{ $json._accessToken }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ prompt: $json.prompt }) }}",
+        "options": { "timeout": 60000 }
+      },
+      "id": "ar-db-execute-009",
+      "name": "Execute via DB Agent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2000, 300],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 10000
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": { "__rl": true, "value": "gpt-4o", "mode": "list" },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "={{ $json.systemPrompt }}"
+            },
+            {
+              "role": "user",
+              "content": "={{ $json.prompt }}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.7,
+          "maxTokens": 2048
+        }
+      },
+      "id": "ar-direct-execute-010",
+      "name": "Execute Directly via OpenAI",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [2000, 500],
+      "credentials": {
+        "openAiApi": { "id": "openai-credentials", "name": "Axom OpenAI" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const routeData = $('Check Agent Available').first().json;\nconst dbResult = $('Execute via DB Agent').first()?.json;\nconst directResult = $('Execute Directly via OpenAI').first()?.json;\n\nlet output, tokensUsed, executionSource;\n\nif (dbResult?.success) {\n  output = dbResult.data?.output || '';\n  tokensUsed = dbResult.data?.tokensUsed || 0;\n  executionSource = 'db_agent';\n} else {\n  const content = directResult?.message?.content || directResult?.choices?.[0]?.message?.content || '';\n  output = content;\n  tokensUsed = directResult?.usage?.total_tokens || 0;\n  executionSource = 'direct_openai';\n}\n\nreturn [{\n  json: {\n    success: true,\n    agentType: routeData.agentType,\n    routing: routeData.routing,\n    output,\n    tokensUsed,\n    executionSource,\n    requestId: `req_${Date.now()}`,\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "ar-merge-output-011",
+      "name": "Normalize Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2220, 400]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: $json.success, data: { output: $json.output, agentType: $json.agentType, tokensUsed: $json.tokensUsed, executionSource: $json.executionSource, requestId: $json.requestId } }) }}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "ar-respond-012",
+      "name": "Return AI Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2440, 400]
+    }
+  ],
+  "connections": {
+    "AI Route Webhook": {
+      "main": [
+        [{ "node": "Validate Request", "type": "main", "index": 0 }]
+      ]
+    },
+    "Validate Request": {
+      "main": [
+        [{ "node": "AI Intent Classifier", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI Intent Classifier": {
+      "main": [
+        [{ "node": "Resolve Agent & System Prompt", "type": "main", "index": 0 }]
+      ]
+    },
+    "Resolve Agent & System Prompt": {
+      "main": [
+        [{ "node": "Authenticate", "type": "main", "index": 0 }]
+      ]
+    },
+    "Authenticate": {
+      "main": [
+        [{ "node": "Find Matching Agent in DB", "type": "main", "index": 0 }]
+      ]
+    },
+    "Find Matching Agent in DB": {
+      "main": [
+        [{ "node": "Check Agent Available", "type": "main", "index": 0 }]
+      ]
+    },
+    "Check Agent Available": {
+      "main": [
+        [{ "node": "Use DB Agent or Direct?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Use DB Agent or Direct?": {
+      "main": [
+        [{ "node": "Execute via DB Agent", "type": "main", "index": 0 }],
+        [{ "node": "Execute Directly via OpenAI", "type": "main", "index": 0 }]
+      ]
+    },
+    "Execute via DB Agent": {
+      "main": [
+        [{ "node": "Normalize Output", "type": "main", "index": 0 }]
+      ]
+    },
+    "Execute Directly via OpenAI": {
+      "main": [
+        [{ "node": "Normalize Output", "type": "main", "index": 0 }]
+      ]
+    },
+    "Normalize Output": {
+      "main": [
+        [{ "node": "Return AI Response", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": "shared-error-handler-001",
+    "timeout": 120
+  },
+  "id": "phase-c-ai-agent-router-008",
+  "tags": ["phase-c", "ai-agents", "routing", "openai"]
+}

@@ -1,0 +1,338 @@
+{
+  "name": "PHASE A-4 — Client Onboarding Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "axom/client-onboarding",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "co-webhook-001",
+      "name": "Client Onboarding Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 400],
+      "webhookId": "axom-client-onboarding-v1",
+      "credentials": {
+        "httpHeaderAuth": { "id": "axom-webhook-secret", "name": "Axom Webhook Secret" }
+      },
+      "notes": "Triggered when proposal status changes to 'accepted'. Receives: { proposalId, clientId, assignedManagerId }"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"success\": true, \"message\": \"Onboarding sequence initiated\"}",
+        "options": { "responseCode": 202 }
+      },
+      "id": "co-ack-002",
+      "name": "Acknowledge Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [460, 240]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/auth/login",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"email\": \"{{ $env.AXOM_SERVICE_EMAIL }}\", \"password\": \"{{ $env.AXOM_SERVICE_PASSWORD }}\"}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "co-auth-003",
+      "name": "Authenticate with Axom",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [460, 480],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "const authResp = $input.first().json;\nconst body = $('Client Onboarding Webhook').first().json.body;\n\nconst token = authResp.data.tokens.accessToken;\n\nif (!body.clientId) throw new Error('clientId is required');\n\nreturn [{\n  json: {\n    proposalId: body.proposalId,\n    clientId: body.clientId,\n    assignedManagerId: body.assignedManagerId,\n    _accessToken: token\n  }\n}];"
+      },
+      "id": "co-prepare-004",
+      "name": "Prepare Onboarding Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 480]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/clients/{{ $json.clientId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $json._accessToken }}" }
+          ]
+        },
+        "options": { "timeout": 10000 }
+      },
+      "id": "co-get-client-005",
+      "name": "Fetch Client Profile",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [900, 380]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/proposals/{{ $json.proposalId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $json._accessToken }}" }
+          ]
+        },
+        "options": { "timeout": 10000 }
+      },
+      "id": "co-get-proposal-006",
+      "name": "Fetch Accepted Proposal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [900, 580]
+    },
+    {
+      "parameters": {
+        "jsCode": "const clientResp = $('Fetch Client Profile').first().json;\nconst proposalResp = $('Fetch Accepted Proposal').first().json;\nconst prepData = $('Prepare Onboarding Data').first().json;\n\nconst client = clientResp.data;\nconst proposal = proposalResp?.data || null;\n\nif (!client) throw new Error('Client not found');\n\nreturn [{\n  json: {\n    client,\n    proposal,\n    clientName: `${client.firstName} ${client.lastName}`,\n    clientEmail: client.email,\n    clientCompany: client.company,\n    projectType: proposal?.tags?.[0] || 'Digital Project',\n    projectValue: proposal?.total || 0,\n    proposalTitle: proposal?.title || 'Digital Services',\n    assignedManagerId: prepData.assignedManagerId,\n    _accessToken: prepData._accessToken\n  }\n}];"
+      },
+      "id": "co-merge-007",
+      "name": "Merge Client & Proposal",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 480]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": { "__rl": true, "value": "gpt-4o", "mode": "list" },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert project onboarding specialist at Axom digital agency. Your task is to create a comprehensive onboarding package for a new client.\n\nOutput valid JSON:\n{\n  \"welcomeEmailSubject\": \"string\",\n  \"welcomeEmailBody\": \"HTML string (professional, warm, sets expectations)\",\n  \"onboardingChecklist\": [\n    { \"task\": \"string\", \"description\": \"string\", \"dueInDays\": number, \"assignee\": \"manager|team|client\", \"priority\": \"high|medium|low\" }\n  ],\n  \"kickoffAgenda\": [\n    { \"item\": \"string\", \"duration\": \"15 min\", \"presenter\": \"string\" }\n  ],\n  \"projectMilestones\": [\n    { \"name\": \"string\", \"description\": \"string\", \"dueInWeeks\": number }\n  ],\n  \"requiredDocuments\": [\"string\"],\n  \"internalBriefing\": \"2-3 paragraph internal team briefing for this client\"\n}"
+            },
+            {
+              "role": "user",
+              "content": "=Create a complete onboarding package for:\n\nClient: {{ $json.clientName }}\nCompany: {{ $json.clientCompany }}\nProject: {{ $json.proposalTitle }}\nProject Type: {{ $json.projectType }}\nProject Value: ${{ $json.projectValue }}\n\nThe client just accepted our proposal. Create:\n1. A warm welcome email\n2. A 30-day onboarding checklist (tasks for first month)\n3. A kickoff meeting agenda (60 minutes)\n4. High-level project milestones\n5. Required documents from client\n6. Internal team briefing\n\nReturn ONLY JSON."
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.6,
+          "maxTokens": 3000,
+          "response": { "format": "json_object" }
+        }
+      },
+      "id": "co-ai-onboard-008",
+      "name": "AI Generate Onboarding Package",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [1340, 480],
+      "credentials": {
+        "openAiApi": { "id": "openai-credentials", "name": "Axom OpenAI" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const mergeData = $('Merge Client & Proposal').first().json;\nconst aiRaw = $input.first().json;\n\nlet onboarding;\ntry {\n  const content = aiRaw.message?.content || aiRaw.choices?.[0]?.message?.content || '{}';\n  onboarding = typeof content === 'string' ? JSON.parse(content) : content;\n} catch(e) {\n  throw new Error('Failed to parse AI onboarding content: ' + e.message);\n}\n\n// Build project payload from milestones\nconst startDate = new Date();\nconst projectPayload = {\n  name: mergeData.proposalTitle,\n  description: onboarding.internalBriefing || `Project for ${mergeData.clientCompany}`,\n  client: mergeData.client._id,\n  status: 'planning',\n  priority: 'high',\n  startDate: startDate.toISOString(),\n  dueDate: new Date(startDate.getTime() + 90 * 24 * 60 * 60 * 1000).toISOString(),\n  budget: mergeData.projectValue,\n  currency: 'USD',\n  proposal: mergeData.proposal?._id,\n  tags: [mergeData.projectType.toLowerCase().replace(/\\s+/g, '-'), 'onboarding']\n};\n\n// Build task payloads from checklist\nconst today = new Date();\nconst taskPayloads = (onboarding.onboardingChecklist || []).map((item, idx) => ({\n  title: item.task,\n  description: item.description,\n  status: 'todo',\n  priority: item.priority || 'medium',\n  dueDate: new Date(today.getTime() + item.dueInDays * 24 * 60 * 60 * 1000).toISOString(),\n  tags: ['onboarding'],\n  order: idx + 1,\n  column: 'To Do',\n  milestone: 'Onboarding'\n}));\n\nreturn [{\n  json: {\n    onboarding,\n    projectPayload,\n    taskPayloads,\n    mergeData,\n    _accessToken: mergeData._accessToken\n  }\n}];"
+      },
+      "id": "co-build-009",
+      "name": "Build Project & Task Payloads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 480]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/projects",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Authorization", "value": "=Bearer {{ $json._accessToken }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.projectPayload) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "co-create-project-010",
+      "name": "Create Project in Axom",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1780, 380],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "const createResp = $input.first().json;\nif (!createResp.success || !createResp.data?._id) {\n  throw new Error('Project creation failed: ' + JSON.stringify(createResp));\n}\n\nconst buildData = $('Build Project & Task Payloads').first().json;\n\nreturn [{\n  json: {\n    projectId: createResp.data._id,\n    projectName: createResp.data.name,\n    taskPayloads: buildData.taskPayloads,\n    onboarding: buildData.onboarding,\n    mergeData: buildData.mergeData,\n    _accessToken: buildData._accessToken\n  }\n}];"
+      },
+      "id": "co-get-project-id-011",
+      "name": "Get Project ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2000, 380]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "taskPayloads",
+        "options": {}
+      },
+      "id": "co-split-tasks-012",
+      "name": "Split Tasks",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [2220, 380]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/projects/{{ $json.projectId }}/tasks",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Authorization", "value": "=Bearer {{ $json._accessToken }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.taskPayloads) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "co-create-tasks-013",
+      "name": "Create Onboarding Tasks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2440, 380],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM_EMAIL }}",
+        "toEmail": "={{ $json.mergeData.clientEmail }}",
+        "subject": "={{ $json.onboarding.welcomeEmailSubject || 'Welcome to Axom — Your Project is Starting!' }}",
+        "emailType": "html",
+        "message": "={{ $json.onboarding.welcomeEmailBody || '<p>Welcome! We are excited to work with you.</p>' }}",
+        "options": {}
+      },
+      "id": "co-welcome-email-014",
+      "name": "Send Welcome Email to Client",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [2000, 580],
+      "continueOnFail": true,
+      "credentials": {
+        "smtp": { "id": "smtp-credentials", "name": "Axom SMTP" }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM_EMAIL }}",
+        "toEmail": "team@axom.agency",
+        "subject": "=🎉 New Client Onboarding: {{ $json.mergeData.clientCompany }} — Project {{ $json.projectName }}",
+        "emailType": "html",
+        "message": "=<h2>New Client Project Started</h2>\n<p><strong>Client:</strong> {{ $json.mergeData.clientName }} ({{ $json.mergeData.clientCompany }})</p>\n<p><strong>Project:</strong> {{ $json.projectName }}</p>\n<p><strong>Value:</strong> ${{ $json.mergeData.projectValue }}</p>\n<h3>Internal Briefing</h3>\n<p>{{ $json.onboarding.internalBriefing }}</p>\n<h3>Required Documents from Client</h3>\n<ul>{{ ($json.onboarding.requiredDocuments || []).map(d => '<li>' + d + '</li>').join('') }}</ul>\n<h3>Kickoff Meeting Agenda</h3>\n<table border='1' cellpadding='6' style='border-collapse:collapse;'>\n  <tr><th>Item</th><th>Duration</th><th>Presenter</th></tr>\n  {{ ($json.onboarding.kickoffAgenda || []).map(a => '<tr><td>' + a.item + '</td><td>' + a.duration + '</td><td>' + a.presenter + '</td></tr>').join('') }}\n</table>",
+        "options": {}
+      },
+      "id": "co-team-briefing-015",
+      "name": "Send Team Briefing Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [2220, 580],
+      "continueOnFail": true,
+      "credentials": {
+        "smtp": { "id": "smtp-credentials", "name": "Axom SMTP" }
+      }
+    }
+  ],
+  "connections": {
+    "Client Onboarding Webhook": {
+      "main": [
+        [
+          { "node": "Acknowledge Webhook", "type": "main", "index": 0 },
+          { "node": "Authenticate with Axom", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Authenticate with Axom": {
+      "main": [
+        [{ "node": "Prepare Onboarding Data", "type": "main", "index": 0 }]
+      ]
+    },
+    "Prepare Onboarding Data": {
+      "main": [
+        [
+          { "node": "Fetch Client Profile", "type": "main", "index": 0 },
+          { "node": "Fetch Accepted Proposal", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Client Profile": {
+      "main": [
+        [{ "node": "Merge Client & Proposal", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Accepted Proposal": {
+      "main": [
+        [{ "node": "Merge Client & Proposal", "type": "main", "index": 0 }]
+      ]
+    },
+    "Merge Client & Proposal": {
+      "main": [
+        [{ "node": "AI Generate Onboarding Package", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI Generate Onboarding Package": {
+      "main": [
+        [{ "node": "Build Project & Task Payloads", "type": "main", "index": 0 }]
+      ]
+    },
+    "Build Project & Task Payloads": {
+      "main": [
+        [
+          { "node": "Create Project in Axom", "type": "main", "index": 0 },
+          { "node": "Send Welcome Email to Client", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Create Project in Axom": {
+      "main": [
+        [{ "node": "Get Project ID", "type": "main", "index": 0 }]
+      ]
+    },
+    "Get Project ID": {
+      "main": [
+        [
+          { "node": "Split Tasks", "type": "main", "index": 0 },
+          { "node": "Send Team Briefing Email", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Split Tasks": {
+      "main": [
+        [{ "node": "Create Onboarding Tasks", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": "shared-error-handler-001",
+    "timeout": 300
+  },
+  "id": "phase-a-client-onboarding-004",
+  "tags": ["phase-a", "onboarding", "clients", "projects", "tasks"]
+}

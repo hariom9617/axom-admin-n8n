@@ -1,0 +1,246 @@
+{
+  "name": "PHASE B-7 — Weekly Project Summary Report",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "ws-schedule-001",
+      "name": "Monday 6AM Weekly Summary",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 400],
+      "notes": "Runs every Monday at 6:00 AM — generates last 7 days summary"
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/auth/login",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Content-Type", "value": "application/json" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"email\": \"{{ $env.AXOM_SERVICE_EMAIL }}\", \"password\": \"{{ $env.AXOM_SERVICE_PASSWORD }}\"}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "ws-auth-002",
+      "name": "Authenticate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [460, 400],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/reports/dashboard",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $json.data.tokens.accessToken }}" }
+          ]
+        },
+        "options": { "timeout": 15000 }
+      },
+      "id": "ws-dashboard-003",
+      "name": "Fetch Dashboard Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/projects?status=active&limit=100",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $('Authenticate').first().json.data.tokens.accessToken }}" }
+          ]
+        },
+        "options": { "timeout": 15000 }
+      },
+      "id": "ws-projects-004",
+      "name": "Fetch Active Projects",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 480]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/leads/stats",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $('Authenticate').first().json.data.tokens.accessToken }}" }
+          ]
+        },
+        "options": { "timeout": 10000 }
+      },
+      "id": "ws-leads-005",
+      "name": "Fetch Lead Stats",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 640]
+    },
+    {
+      "parameters": {
+        "jsCode": "const token = $('Authenticate').first().json.data.tokens.accessToken;\nconst dashboard = $('Fetch Dashboard Data').first().json.data || {};\nconst projects = $('Fetch Active Projects').first().json.data || [];\nconst leadStats = $('Fetch Lead Stats').first().json.data || [];\n\nconst now = new Date();\nconst weekStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);\n\n// Compile weekly stats\nconst stats = {\n  weekOf: weekStart.toLocaleDateString('en-IN', { dateStyle: 'medium' }),\n  weekEnding: now.toLocaleDateString('en-IN', { dateStyle: 'medium' }),\n  \n  // Dashboard metrics\n  totalLeads: dashboard.leads?.total || 0,\n  newLeadsThisMonth: dashboard.leads?.newThisMonth || 0,\n  activeProjects: dashboard.projects?.active || 0,\n  pendingTasks: dashboard.tasks?.pending || 0,\n  overdueTasks: dashboard.tasks?.overdue || 0,\n  proposalsSent: dashboard.proposals?.sent || 0,\n  proposalsAccepted: dashboard.proposals?.accepted || 0,\n  totalClients: dashboard.clients?.total || 0,\n  \n  // Lead pipeline breakdown\n  leadPipeline: leadStats,\n  \n  // Project health summary\n  projectSummaries: projects.map(p => ({\n    name: p.name,\n    client: p.client?.company || 'Unknown',\n    progress: p.progress || 0,\n    status: p.status,\n    dueDate: p.dueDate ? new Date(p.dueDate).toLocaleDateString() : 'No due date',\n    completedTasks: p.completedTasks || 0,\n    totalTasks: p.totalTasks || 0\n  })),\n  \n  // Derived KPIs\n  taskCompletionRate: (() => {\n    const total = (dashboard.tasks?.pending || 0) + (dashboard.tasks?.overdue || 0);\n    const completed = projects.reduce((sum, p) => sum + (p.completedTasks || 0), 0);\n    const allTasks = completed + total;\n    return allTasks > 0 ? Math.round((completed / allTasks) * 100) : 0;\n  })(),\n  proposalConversionRate: dashboard.proposals?.sent > 0 \n    ? Math.round((dashboard.proposals?.accepted / dashboard.proposals?.sent) * 100) \n    : 0,\n    \n  _accessToken: token\n};\n\nreturn [{ json: stats }];"
+      },
+      "id": "ws-compile-006",
+      "name": "Compile Weekly Stats",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 480]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": { "__rl": true, "value": "gpt-4o", "mode": "list" },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert business analyst at Axom digital agency. Analyze the weekly data and generate an insightful executive summary report.\n\nOutput JSON:\n{\n  \"executiveSummary\": \"3-4 sentence high-level summary of the week\",\n  \"keyHighlights\": [\"string (positive highlights)\"],\n  \"areasOfConcern\": [\"string (issues that need attention)\"],\n  \"recommendations\": [\"string (actionable next week priorities)\"],\n  \"weekScore\": <1-10 overall week performance score>,\n  \"weekScoreReason\": \"string explaining the score\"\n}"
+            },
+            {
+              "role": "user",
+              "content": "=Generate a weekly business summary for Axom agency.\n\nWeek: {{ $json.weekOf }} to {{ $json.weekEnding }}\n\nKEY METRICS:\n- Total Leads: {{ $json.totalLeads }} ({{ $json.newLeadsThisMonth }} new this month)\n- Active Projects: {{ $json.activeProjects }}\n- Tasks: {{ $json.pendingTasks }} pending, {{ $json.overdueTasks }} overdue\n- Task Completion Rate: {{ $json.taskCompletionRate }}%\n- Proposals Sent: {{ $json.proposalsSent }}, Accepted: {{ $json.proposalsAccepted }}\n- Proposal Conversion: {{ $json.proposalConversionRate }}%\n- Total Clients: {{ $json.totalClients }}\n\nPROJECT STATUS:\n{{ $json.projectSummaries.map(p => p.name + ' (' + p.client + '): ' + p.progress + '% complete, ' + p.completedTasks + '/' + p.totalTasks + ' tasks done, due ' + p.dueDate).join('\\n') }}\n\nLEAD PIPELINE:\n{{ $json.leadPipeline.map(l => l._id + ': ' + l.count + ' leads ($' + (l.totalValue || 0).toLocaleString() + ')').join('\\n') }}\n\nOutput ONLY JSON."
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.5,
+          "maxTokens": 1500,
+          "response": { "format": "json_object" }
+        }
+      },
+      "id": "ws-ai-analyze-007",
+      "name": "AI Weekly Analysis",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [1120, 480],
+      "credentials": {
+        "openAiApi": { "id": "openai-credentials", "name": "Axom OpenAI" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const stats = $('Compile Weekly Stats').first().json;\nconst aiRaw = $input.first().json;\n\nlet analysis;\ntry {\n  const content = aiRaw.message?.content || aiRaw.choices?.[0]?.message?.content || '{}';\n  analysis = typeof content === 'string' ? JSON.parse(content) : content;\n} catch(e) {\n  analysis = {\n    executiveSummary: 'Weekly report compilation complete.',\n    keyHighlights: [],\n    areasOfConcern: [],\n    recommendations: [],\n    weekScore: 5,\n    weekScoreReason: 'AI analysis unavailable'\n  };\n}\n\nconst scoreEmoji = analysis.weekScore >= 8 ? '🟢' : analysis.weekScore >= 6 ? '🟡' : '🔴';\n\nconst projectRows = stats.projectSummaries.map(p =>\n  `<tr><td>${p.name}</td><td>${p.client}</td><td>${p.progress}%</td><td>${p.completedTasks}/${p.totalTasks}</td><td>${p.dueDate}</td></tr>`\n).join('');\n\nconst pipelineRows = stats.leadPipeline.map(l =>\n  `<tr><td>${l._id}</td><td>${l.count}</td><td>$${(l.totalValue || 0).toLocaleString()}</td></tr>`\n).join('');\n\nconst emailBody = `\n<!DOCTYPE html>\n<html>\n<head><style>\n  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #111; }\n  .header { background: linear-gradient(135deg, #6366f1, #8b5cf6); color: white; padding: 24px; border-radius: 8px 8px 0 0; }\n  .metric-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 20px 0; }\n  .metric-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; text-align: center; }\n  .metric-value { font-size: 28px; font-weight: 700; color: #6366f1; }\n  .metric-label { font-size: 12px; color: #64748b; margin-top: 4px; }\n  table { width: 100%; border-collapse: collapse; margin: 12px 0; }\n  th { background: #f1f5f9; text-align: left; padding: 8px 12px; font-size: 12px; }\n  td { padding: 8px 12px; border-bottom: 1px solid #e2e8f0; font-size: 13px; }\n  .highlight { background: #ecfdf5; padding: 12px 16px; border-left: 4px solid #10b981; margin: 8px 0; border-radius: 0 4px 4px 0; }\n  .concern { background: #fef2f2; padding: 12px 16px; border-left: 4px solid #ef4444; margin: 8px 0; border-radius: 0 4px 4px 0; }\n  .recommendation { background: #eff6ff; padding: 12px 16px; border-left: 4px solid #3b82f6; margin: 8px 0; border-radius: 0 4px 4px 0; }\n</style></head>\n<body>\n<div class=\"header\">\n  <h1 style='margin:0;font-size:24px;'>📊 Axom Weekly Report</h1>\n  <p style='margin:8px 0 0;opacity:0.9;'>Week of ${stats.weekOf} — ${stats.weekEnding}</p>\n</div>\n\n<div style='padding: 24px;'>\n\n<div style='text-align:center;margin:20px 0;'>\n  <div style='font-size:48px;'>${scoreEmoji}</div>\n  <div style='font-size:32px;font-weight:700;color:#6366f1;'>${analysis.weekScore}/10</div>\n  <div style='color:#64748b;font-size:14px;'>Overall Week Score</div>\n  <p style='color:#475569;font-style:italic;'>${analysis.weekScoreReason}</p>\n</div>\n\n<h2>📈 Key Metrics</h2>\n<div class='metric-grid'>\n  <div class='metric-card'><div class='metric-value'>${stats.totalLeads}</div><div class='metric-label'>Total Leads</div></div>\n  <div class='metric-card'><div class='metric-value'>${stats.activeProjects}</div><div class='metric-label'>Active Projects</div></div>\n  <div class='metric-card'><div class='metric-value'>${stats.taskCompletionRate}%</div><div class='metric-label'>Task Completion Rate</div></div>\n  <div class='metric-card'><div class='metric-value'>${stats.proposalsSent}</div><div class='metric-label'>Proposals Sent</div></div>\n  <div class='metric-card'><div class='metric-value'>${stats.proposalConversionRate}%</div><div class='metric-label'>Proposal Conversion</div></div>\n  <div class='metric-card'><div class='metric-value'>${stats.overdueTasks}</div><div class='metric-label'>Overdue Tasks</div></div>\n</div>\n\n<h2>🤖 AI Executive Summary</h2>\n<p style='color:#374151;line-height:1.7;'>${analysis.executiveSummary}</p>\n\n<h2>✅ Key Highlights</h2>\n${(analysis.keyHighlights || []).map(h => `<div class='highlight'>${h}</div>`).join('')}\n\n<h2>⚠️ Areas of Concern</h2>\n${(analysis.areasOfConcern || []).map(c => `<div class='concern'>${c}</div>`).join('')}\n\n<h2>🎯 Next Week Priorities</h2>\n${(analysis.recommendations || []).map(r => `<div class='recommendation'>${r}</div>`).join('')}\n\n<h2>🏗️ Project Status</h2>\n<table>\n  <tr><th>Project</th><th>Client</th><th>Progress</th><th>Tasks</th><th>Due Date</th></tr>\n  ${projectRows}\n</table>\n\n<h2>🎯 Lead Pipeline</h2>\n<table>\n  <tr><th>Stage</th><th>Count</th><th>Total Value</th></tr>\n  ${pipelineRows}\n</table>\n\n</div>\n</body>\n</html>\n`;\n\nreturn [{\n  json: {\n    stats,\n    analysis,\n    emailBody,\n    emailSubject: `📊 Axom Weekly Report — Week of ${stats.weekOf} | Score: ${scoreEmoji} ${analysis.weekScore}/10`,\n    _accessToken: stats._accessToken\n  }\n}];"
+      },
+      "id": "ws-build-report-008",
+      "name": "Build HTML Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 480]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM_EMAIL }}",
+        "toEmail": "management@axom.agency",
+        "subject": "={{ $json.emailSubject }}",
+        "emailType": "html",
+        "message": "={{ $json.emailBody }}",
+        "options": {}
+      },
+      "id": "ws-send-report-009",
+      "name": "Email Weekly Report",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1560, 400],
+      "continueOnFail": true,
+      "credentials": {
+        "smtp": { "id": "smtp-credentials", "name": "Axom SMTP" }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/reports",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Authorization", "value": "=Bearer {{ $json._accessToken }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  name: 'Weekly Summary ' + $json.stats.weekOf,\n  type: 'weekly_summary',\n  description: 'Auto-generated weekly report by N8N',\n  status: 'completed',\n  parameters: { weekOf: $json.stats.weekOf, weekEnding: $json.stats.weekEnding },\n  data: { stats: $json.stats, analysis: $json.analysis },\n  generatedAt: new Date().toISOString()\n}) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "ws-save-report-010",
+      "name": "Save Report to Axom",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1560, 580],
+      "continueOnFail": true
+    }
+  ],
+  "connections": {
+    "Monday 6AM Weekly Summary": {
+      "main": [
+        [{ "node": "Authenticate", "type": "main", "index": 0 }]
+      ]
+    },
+    "Authenticate": {
+      "main": [
+        [
+          { "node": "Fetch Dashboard Data", "type": "main", "index": 0 },
+          { "node": "Fetch Active Projects", "type": "main", "index": 0 },
+          { "node": "Fetch Lead Stats", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Dashboard Data": {
+      "main": [
+        [{ "node": "Compile Weekly Stats", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Active Projects": {
+      "main": [
+        [{ "node": "Compile Weekly Stats", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Lead Stats": {
+      "main": [
+        [{ "node": "Compile Weekly Stats", "type": "main", "index": 0 }]
+      ]
+    },
+    "Compile Weekly Stats": {
+      "main": [
+        [{ "node": "AI Weekly Analysis", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI Weekly Analysis": {
+      "main": [
+        [{ "node": "Build HTML Report", "type": "main", "index": 0 }]
+      ]
+    },
+    "Build HTML Report": {
+      "main": [
+        [
+          { "node": "Email Weekly Report", "type": "main", "index": 0 },
+          { "node": "Save Report to Axom", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": "shared-error-handler-001",
+    "timezone": "Asia/Kolkata"
+  },
+  "id": "phase-b-weekly-summary-007",
+  "tags": ["phase-b", "reports", "weekly-summary", "management"]
+}

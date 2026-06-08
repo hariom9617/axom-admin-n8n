@@ -1,0 +1,315 @@
+{
+  "name": "PHASE A-2 — AI Proposal Generation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "axom/proposal-generate",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "pg-webhook-001",
+      "name": "Proposal Generate Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 400],
+      "webhookId": "axom-proposal-generate-v1",
+      "credentials": {
+        "httpHeaderAuth": { "id": "axom-webhook-secret", "name": "Axom Webhook Secret" }
+      },
+      "notes": "Receives: { leadId OR clientId, projectType, budget, timeline, requirements, services[], templateType }"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"success\": true, \"message\": \"Proposal generation started\"}",
+        "options": { "responseCode": 202 }
+      },
+      "id": "pg-ack-002",
+      "name": "Acknowledge Request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [460, 240]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body;\n\nif (!body.leadId && !body.clientId) {\n  throw new Error('Either leadId or clientId is required');\n}\nif (!body.projectType) {\n  throw new Error('projectType is required');\n}\n\nreturn [{\n  json: {\n    leadId: body.leadId || null,\n    clientId: body.clientId || null,\n    projectType: body.projectType,\n    budget: body.budget || null,\n    timeline: body.timeline || '4-6 weeks',\n    requirements: body.requirements || '',\n    services: body.services || [],\n    templateType: body.templateType || 'default',\n    isForLead: !!body.leadId\n  }\n}];"
+      },
+      "id": "pg-validate-003",
+      "name": "Validate Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 480]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/auth/login",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"email\": \"{{ $env.AXOM_SERVICE_EMAIL }}\", \"password\": \"{{ $env.AXOM_SERVICE_PASSWORD }}\"}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "pg-auth-004",
+      "name": "Authenticate with Axom",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 480],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "const authResp = $input.first().json;\nconst reqData = $('Validate Request').first().json;\nconst token = authResp.data.tokens.accessToken;\nreturn [{ json: { ...reqData, _accessToken: token } }];"
+      },
+      "id": "pg-merge-005",
+      "name": "Merge Data + Token",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 480]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.isForLead }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equal" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "pg-route-006",
+      "name": "Lead or Client?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 480]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/leads/{{ $json.leadId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $json._accessToken }}" }
+          ]
+        },
+        "options": { "timeout": 10000 }
+      },
+      "id": "pg-get-lead-007",
+      "name": "Get Lead Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1340, 360]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/clients/{{ $json.clientId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $json._accessToken }}" }
+          ]
+        },
+        "options": { "timeout": 10000 }
+      },
+      "id": "pg-get-client-008",
+      "name": "Get Client Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1340, 600]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize entity data regardless of Lead or Client source\nconst fromLead = $('Get Lead Data').first()?.json?.data;\nconst fromClient = $('Get Client Data').first()?.json?.data;\nconst entity = fromLead || fromClient;\nconst reqData = $('Merge Data + Token').first().json;\n\nif (!entity) throw new Error('Could not retrieve lead/client data');\n\nconst entityType = fromLead ? 'lead' : 'client';\nconst contactName = `${entity.firstName} ${entity.lastName}`;\nconst companyName = entity.company || 'Your Company';\n\nreturn [{\n  json: {\n    entity,\n    entityType,\n    entityId: entity._id,\n    contactName,\n    companyName,\n    contactEmail: entity.email,\n    projectType: reqData.projectType,\n    budget: reqData.budget,\n    timeline: reqData.timeline,\n    requirements: reqData.requirements,\n    services: reqData.services,\n    templateType: reqData.templateType,\n    _accessToken: reqData._accessToken\n  }\n}];"
+      },
+      "id": "pg-normalize-009",
+      "name": "Normalize Entity Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 480]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": { "__rl": true, "value": "gpt-4o", "mode": "list" },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert proposal writer for Axom, a premium digital agency specializing in web development, SEO, content marketing, and digital transformation.\n\nCreate a comprehensive, persuasive business proposal. The proposal should be:\n- Professional and client-focused\n- Results-oriented with specific metrics\n- Clear on deliverables, timelines, and pricing\n- Include social proof and risk mitigation\n\nOutput MUST be valid JSON with this structure:\n{\n  \"title\": \"string\",\n  \"summary\": \"string (2-3 sentences executive summary)\",\n  \"sections\": [\n    { \"title\": \"Executive Summary\", \"content\": \"HTML content\", \"order\": 0 },\n    { \"title\": \"Understanding Your Needs\", \"content\": \"HTML content\", \"order\": 1 },\n    { \"title\": \"Our Approach & Methodology\", \"content\": \"HTML content\", \"order\": 2 },\n    { \"title\": \"Deliverables & Timeline\", \"content\": \"HTML content\", \"order\": 3 },\n    { \"title\": \"Why Choose Axom\", \"content\": \"HTML content\", \"order\": 4 },\n    { \"title\": \"Terms & Next Steps\", \"content\": \"HTML content\", \"order\": 5 }\n  ],\n  \"lineItems\": [\n    { \"description\": \"string\", \"quantity\": 1, \"unitPrice\": 0, \"total\": 0, \"discount\": 0, \"tax\": 0 }\n  ],\n  \"terms\": \"string\",\n  \"notes\": \"string\",\n  \"validityDays\": 30\n}"
+            },
+            {
+              "role": "user",
+              "content": "=Generate a proposal for:\n\nClient: {{ $json.contactName }} ({{ $json.companyName }})\nProject Type: {{ $json.projectType }}\nBudget: {{ $json.budget || 'Flexible / To be determined' }}\nTimeline: {{ $json.timeline }}\nServices Required: {{ $json.services.join(', ') || 'Full-service digital agency package' }}\n\nRequirements:\n{{ $json.requirements || 'Standard package for ' + $json.projectType }}\n\nCreate a compelling proposal. For pricing, be realistic for the project type. Use HTML formatting in section content. Return ONLY JSON."
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.7,
+          "maxTokens": 4096,
+          "response": { "format": "json_object" }
+        }
+      },
+      "id": "pg-ai-generate-010",
+      "name": "AI Generate Proposal Content",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [1780, 480],
+      "credentials": {
+        "openAiApi": { "id": "openai-credentials", "name": "Axom OpenAI" }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 30000
+    },
+    {
+      "parameters": {
+        "jsCode": "const entityData = $('Normalize Entity Data').first().json;\nconst aiRaw = $input.first().json;\n\nlet proposalContent;\ntry {\n  const content = aiRaw.message?.content || aiRaw.choices?.[0]?.message?.content || '{}';\n  proposalContent = typeof content === 'string' ? JSON.parse(content) : content;\n} catch(e) {\n  throw new Error('Failed to parse AI proposal content: ' + e.message);\n}\n\n// Calculate totals\nconst lineItems = (proposalContent.lineItems || []).map(item => ({\n  ...item,\n  total: (item.quantity || 1) * (item.unitPrice || 0)\n}));\n\nconst subtotal = lineItems.reduce((sum, item) => sum + item.total, 0);\nconst validUntil = new Date(\n  Date.now() + (proposalContent.validityDays || 30) * 24 * 60 * 60 * 1000\n).toISOString();\n\n// Build proposal create payload\nconst proposalPayload = {\n  title: proposalContent.title || `${entityData.projectType} Proposal for ${entityData.companyName}`,\n  summary: proposalContent.summary || '',\n  [entityData.entityType === 'client' ? 'client' : 'lead']: entityData.entityId,\n  status: 'draft',\n  validUntil,\n  sections: proposalContent.sections || [],\n  lineItems,\n  discount: 0,\n  discountType: 'percentage',\n  tax: 0,\n  taxType: 'percentage',\n  currency: 'USD',\n  terms: proposalContent.terms || 'Payment due net-30 from invoice date.',\n  notes: proposalContent.notes || '',\n  template: entityData.templateType || 'default',\n  tags: [entityData.projectType.toLowerCase().replace(/\\s+/g, '-')]\n};\n\nreturn [{\n  json: {\n    proposalPayload,\n    entityData,\n    _accessToken: entityData._accessToken\n  }\n}];"
+      },
+      "id": "pg-build-payload-011",
+      "name": "Build Proposal Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2000, 480]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/proposals",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Authorization", "value": "=Bearer {{ $json._accessToken }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.proposalPayload) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "pg-create-proposal-012",
+      "name": "Create Proposal in Axom",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2220, 480],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "const createResp = $input.first().json;\nif (!createResp.success || !createResp.data?._id) {\n  throw new Error('Proposal creation failed: ' + JSON.stringify(createResp));\n}\n\nconst proposal = createResp.data;\nconst prevData = $('Build Proposal Payload').first().json;\n\nreturn [{\n  json: {\n    proposalId: proposal._id,\n    proposalNumber: proposal.proposalNumber,\n    proposalTitle: proposal.title,\n    proposalTotal: proposal.total,\n    entityData: prevData.entityData,\n    _accessToken: prevData._accessToken\n  }\n}];"
+      },
+      "id": "pg-check-013",
+      "name": "Verify Proposal Created",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2440, 480]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM_EMAIL }}",
+        "toEmail": "sales@axom.agency",
+        "subject": "=📄 Proposal {{ $json.proposalNumber }} Generated for {{ $json.entityData.companyName }}",
+        "emailType": "html",
+        "message": "=<h2>Proposal Ready for Review</h2>\n<table border='1' cellpadding='8' style='border-collapse:collapse;font-family:sans-serif;'>\n  <tr><td><strong>Proposal #</strong></td><td>{{ $json.proposalNumber }}</td></tr>\n  <tr><td><strong>Client/Lead</strong></td><td>{{ $json.entityData.contactName }} ({{ $json.entityData.companyName }})</td></tr>\n  <tr><td><strong>Title</strong></td><td>{{ $json.proposalTitle }}</td></tr>\n  <tr><td><strong>Total Value</strong></td><td>${{ $json.proposalTotal }}</td></tr>\n</table>\n<p>The proposal has been generated in <strong>draft status</strong>. Please review and send when ready.</p>\n<br><a href='#' style='background:#6366f1;color:white;padding:10px 20px;border-radius:5px;text-decoration:none;'>Review Proposal in Axom</a>",
+        "options": {}
+      },
+      "id": "pg-notify-014",
+      "name": "Notify Sales Team",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [2660, 480],
+      "continueOnFail": true,
+      "credentials": {
+        "smtp": { "id": "smtp-credentials", "name": "Axom SMTP" }
+      }
+    }
+  ],
+  "connections": {
+    "Proposal Generate Webhook": {
+      "main": [
+        [
+          { "node": "Acknowledge Request", "type": "main", "index": 0 },
+          { "node": "Validate Request", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Validate Request": {
+      "main": [
+        [{ "node": "Authenticate with Axom", "type": "main", "index": 0 }]
+      ]
+    },
+    "Authenticate with Axom": {
+      "main": [
+        [{ "node": "Merge Data + Token", "type": "main", "index": 0 }]
+      ]
+    },
+    "Merge Data + Token": {
+      "main": [
+        [{ "node": "Lead or Client?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Lead or Client?": {
+      "main": [
+        [{ "node": "Get Lead Data", "type": "main", "index": 0 }],
+        [{ "node": "Get Client Data", "type": "main", "index": 0 }]
+      ]
+    },
+    "Get Lead Data": {
+      "main": [
+        [{ "node": "Normalize Entity Data", "type": "main", "index": 0 }]
+      ]
+    },
+    "Get Client Data": {
+      "main": [
+        [{ "node": "Normalize Entity Data", "type": "main", "index": 0 }]
+      ]
+    },
+    "Normalize Entity Data": {
+      "main": [
+        [{ "node": "AI Generate Proposal Content", "type": "main", "index": 0 }]
+      ]
+    },
+    "AI Generate Proposal Content": {
+      "main": [
+        [{ "node": "Build Proposal Payload", "type": "main", "index": 0 }]
+      ]
+    },
+    "Build Proposal Payload": {
+      "main": [
+        [{ "node": "Create Proposal in Axom", "type": "main", "index": 0 }]
+      ]
+    },
+    "Create Proposal in Axom": {
+      "main": [
+        [{ "node": "Verify Proposal Created", "type": "main", "index": 0 }]
+      ]
+    },
+    "Verify Proposal Created": {
+      "main": [
+        [{ "node": "Notify Sales Team", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": "shared-error-handler-001",
+    "timeout": 300
+  },
+  "id": "phase-a-proposal-generation-002",
+  "tags": ["phase-a", "proposals", "ai-generation"]
+}

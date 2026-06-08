@@ -1,0 +1,224 @@
+{
+  "name": "PHASE B-5 — Project Health Monitoring",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "pm-schedule-001",
+      "name": "Daily 8AM Monitor",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 400],
+      "notes": "Runs Monday–Friday at 8:00 AM"
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/auth/login",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Content-Type", "value": "application/json" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"email\": \"{{ $env.AXOM_SERVICE_EMAIL }}\", \"password\": \"{{ $env.AXOM_SERVICE_PASSWORD }}\"}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "pm-auth-002",
+      "name": "Authenticate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [460, 400],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/projects?status=active&limit=100",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $json.data.tokens.accessToken }}" }
+          ]
+        },
+        "options": { "timeout": 15000 }
+      },
+      "id": "pm-get-projects-003",
+      "name": "Fetch Active Projects",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 400]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/reports/dashboard",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $('Authenticate').first().json.data.tokens.accessToken }}" }
+          ]
+        },
+        "options": { "timeout": 10000 }
+      },
+      "id": "pm-get-dashboard-004",
+      "name": "Fetch Dashboard Stats",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 560]
+    },
+    {
+      "parameters": {
+        "jsCode": "const token = $('Authenticate').first().json.data.tokens.accessToken;\nconst projectsResp = $('Fetch Active Projects').first().json;\nconst dashResp = $('Fetch Dashboard Stats').first().json;\n\nconst projects = projectsResp.data || [];\nconst dashboard = dashResp.data || {};\nconst now = new Date();\n\n// Analyze each project health\nconst projectAnalysis = projects.map(project => {\n  const dueDate = project.dueDate ? new Date(project.dueDate) : null;\n  const daysUntilDue = dueDate ? Math.floor((dueDate - now) / (1000 * 60 * 60 * 24)) : null;\n  const progress = project.progress || 0;\n  const budgetUtilization = project.budget > 0 ? (project.budgetSpent / project.budget) * 100 : 0;\n\n  // Health scoring\n  let healthScore = 100;\n  const issues = [];\n  const alerts = [];\n\n  // Progress vs timeline\n  if (daysUntilDue !== null) {\n    const startDate = project.startDate ? new Date(project.startDate) : new Date(project.createdAt);\n    const totalDuration = dueDate - startDate;\n    const elapsed = now - startDate;\n    const expectedProgress = totalDuration > 0 ? (elapsed / totalDuration) * 100 : 0;\n    const progressDelta = progress - expectedProgress;\n\n    if (progressDelta < -20) {\n      healthScore -= 30;\n      issues.push(`Progress ${Math.abs(progressDelta).toFixed(0)}% behind schedule`);\n      alerts.push('BEHIND_SCHEDULE');\n    } else if (progressDelta < -10) {\n      healthScore -= 15;\n      issues.push(`Progress slightly behind (${Math.abs(progressDelta).toFixed(0)}% gap)`);\n    }\n  }\n\n  // Overdue check\n  if (daysUntilDue !== null && daysUntilDue < 0) {\n    healthScore -= 40;\n    issues.push(`Project overdue by ${Math.abs(daysUntilDue)} days`);\n    alerts.push('OVERDUE');\n  } else if (daysUntilDue !== null && daysUntilDue <= 7) {\n    healthScore -= 20;\n    issues.push(`Due in ${daysUntilDue} days`);\n    alerts.push('DUE_SOON');\n  }\n\n  // Budget overrun\n  if (budgetUtilization > 100) {\n    healthScore -= 30;\n    issues.push(`Budget overrun: ${budgetUtilization.toFixed(0)}% utilized`);\n    alerts.push('BUDGET_OVERRUN');\n  } else if (budgetUtilization > 80) {\n    healthScore -= 10;\n    issues.push(`Budget at ${budgetUtilization.toFixed(0)}% — monitor closely`);\n  }\n\n  // Stale project (no recent activity)\n  const updatedAt = new Date(project.updatedAt);\n  const daysSinceUpdate = Math.floor((now - updatedAt) / (1000 * 60 * 60 * 24));\n  if (daysSinceUpdate > 7 && progress < 100) {\n    healthScore -= 15;\n    issues.push(`No updates in ${daysSinceUpdate} days`);\n    alerts.push('STALE');\n  }\n\n  const healthStatus = healthScore >= 80 ? 'healthy' : healthScore >= 60 ? 'at_risk' : 'critical';\n\n  return {\n    projectId: project._id,\n    projectName: project.name,\n    clientName: project.client ? `${project.client.firstName} ${project.client.lastName}` : 'Unknown',\n    clientCompany: project.client?.company || '',\n    progress,\n    daysUntilDue,\n    budgetUtilization: Math.round(budgetUtilization),\n    healthScore: Math.max(0, healthScore),\n    healthStatus,\n    issues,\n    alerts,\n    needsAlert: healthStatus !== 'healthy',\n    isCritical: healthStatus === 'critical',\n    members: project.members || [],\n    _accessToken: token\n  };\n});\n\nconst summary = {\n  totalProjects: projects.length,\n  healthy: projectAnalysis.filter(p => p.healthStatus === 'healthy').length,\n  atRisk: projectAnalysis.filter(p => p.healthStatus === 'at_risk').length,\n  critical: projectAnalysis.filter(p => p.healthStatus === 'critical').length,\n  overdueCount: dashboard.tasks?.overdue || 0,\n  runAt: now.toISOString()\n};\n\nconsole.log('Project Health Summary:', summary);\n\n// Return all projects that need alerts\nconst alertProjects = projectAnalysis.filter(p => p.needsAlert);\n\nreturn alertProjects.length > 0 \n  ? alertProjects.map(p => ({ json: { ...p, summary } }))\n  : [{ json: { summary, noAlertsNeeded: true, _accessToken: token } }];"
+      },
+      "id": "pm-analyze-005",
+      "name": "Analyze Project Health",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 480]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.noAlertsNeeded }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "notEqual" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "pm-has-alerts-006",
+      "name": "Projects Need Alerts?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 480]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": { "__rl": true, "value": "gpt-4o-mini", "mode": "list" },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a project health analyst. Analyze the project data and provide actionable recommendations. Be concise and specific. Output JSON: { \"recommendations\": [\"string\"], \"urgentActions\": [\"string\"], \"riskSummary\": \"string\" }"
+            },
+            {
+              "role": "user",
+              "content": "=Analyze this project and provide recommendations:\n\nProject: {{ $json.projectName }}\nClient: {{ $json.clientCompany }}\nHealth Score: {{ $json.healthScore }}/100\nStatus: {{ $json.healthStatus }}\nProgress: {{ $json.progress }}%\nDays Until Due: {{ $json.daysUntilDue }}\nBudget Utilized: {{ $json.budgetUtilization }}%\n\nIssues:\n{{ $json.issues.join('\\n') }}\n\nAlerts: {{ $json.alerts.join(', ') }}\n\nProvide 3 specific recommendations and list urgent actions if any. JSON only."
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.3,
+          "maxTokens": 500,
+          "response": { "format": "json_object" }
+        }
+      },
+      "id": "pm-ai-recommend-007",
+      "name": "AI Project Recommendations",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [1340, 380],
+      "credentials": {
+        "openAiApi": { "id": "openai-credentials", "name": "Axom OpenAI" }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const project = $('Analyze Project Health').first().json;\nconst aiRaw = $input.first().json;\n\nlet aiInsights = { recommendations: [], urgentActions: [], riskSummary: 'No AI analysis available' };\ntry {\n  const content = aiRaw.message?.content || aiRaw.choices?.[0]?.message?.content || '{}';\n  aiInsights = typeof content === 'string' ? JSON.parse(content) : content;\n} catch(e) {}\n\nconst statusEmoji = project.isCritical ? '🔴' : '🟡';\n\nconst emailBody = `\n<h2>${statusEmoji} Project Health Alert: ${project.projectName}</h2>\n<table border='1' cellpadding='8' style='border-collapse:collapse;font-family:sans-serif;'>\n  <tr><td><strong>Client</strong></td><td>${project.clientCompany}</td></tr>\n  <tr><td><strong>Health Score</strong></td><td>${project.healthScore}/100 (${project.healthStatus.toUpperCase()})</td></tr>\n  <tr><td><strong>Progress</strong></td><td>${project.progress}%</td></tr>\n  <tr><td><strong>Due In</strong></td><td>${project.daysUntilDue !== null ? project.daysUntilDue + ' days' : 'No due date'}</td></tr>\n  <tr><td><strong>Budget Used</strong></td><td>${project.budgetUtilization}%</td></tr>\n</table>\n<h3>Issues Detected</h3>\n<ul>${project.issues.map(i => '<li>' + i + '</li>').join('')}</ul>\n<h3>AI Recommendations</h3>\n<ul>${(aiInsights.recommendations || []).map(r => '<li>' + r + '</li>').join('')}</ul>\n${(aiInsights.urgentActions || []).length > 0 ? '<h3>⚡ Urgent Actions</h3><ul>' + aiInsights.urgentActions.map(a => '<li>' + a + '</li>').join('') + '</ul>' : ''}\n<p><em>Risk Summary: ${aiInsights.riskSummary}</em></p>\n`;\n\nreturn [{ json: { ...project, aiInsights, emailBody, statusEmoji } }];"
+      },
+      "id": "pm-prepare-alert-008",
+      "name": "Prepare Alert Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 380]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM_EMAIL }}",
+        "toEmail": "manager@axom.agency",
+        "subject": "={{ $json.statusEmoji }} Project Alert: {{ $json.projectName }} — {{ $json.healthStatus.toUpperCase() }} ({{ $json.healthScore }}/100)",
+        "emailType": "html",
+        "message": "={{ $json.emailBody }}",
+        "options": {}
+      },
+      "id": "pm-send-alert-009",
+      "name": "Send Manager Alert Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1780, 380],
+      "continueOnFail": true,
+      "credentials": {
+        "smtp": { "id": "smtp-credentials", "name": "Axom SMTP" }
+      }
+    }
+  ],
+  "connections": {
+    "Daily 8AM Monitor": {
+      "main": [
+        [{ "node": "Authenticate", "type": "main", "index": 0 }]
+      ]
+    },
+    "Authenticate": {
+      "main": [
+        [
+          { "node": "Fetch Active Projects", "type": "main", "index": 0 },
+          { "node": "Fetch Dashboard Stats", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Active Projects": {
+      "main": [
+        [{ "node": "Analyze Project Health", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Dashboard Stats": {
+      "main": [
+        [{ "node": "Analyze Project Health", "type": "main", "index": 0 }]
+      ]
+    },
+    "Analyze Project Health": {
+      "main": [
+        [{ "node": "Projects Need Alerts?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Projects Need Alerts?": {
+      "main": [
+        [{ "node": "AI Project Recommendations", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "AI Project Recommendations": {
+      "main": [
+        [{ "node": "Prepare Alert Email", "type": "main", "index": 0 }]
+      ]
+    },
+    "Prepare Alert Email": {
+      "main": [
+        [{ "node": "Send Manager Alert Email", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": "shared-error-handler-001",
+    "timezone": "Asia/Kolkata"
+  },
+  "id": "phase-b-project-monitoring-005",
+  "tags": ["phase-b", "projects", "monitoring", "health-check"]
+}

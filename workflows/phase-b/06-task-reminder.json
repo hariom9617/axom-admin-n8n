@@ -1,0 +1,224 @@
+{
+  "name": "PHASE B-6 — Task Due Date Reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "tr-schedule-001",
+      "name": "Daily 7AM Task Check",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 400],
+      "notes": "Runs Monday–Friday at 7:00 AM"
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/auth/login",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Content-Type", "value": "application/json" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"email\": \"{{ $env.AXOM_SERVICE_EMAIL }}\", \"password\": \"{{ $env.AXOM_SERVICE_PASSWORD }}\"}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "tr-auth-002",
+      "name": "Authenticate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [460, 400],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/projects?status=active&limit=100",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $json.data.tokens.accessToken }}" }
+          ]
+        },
+        "options": { "timeout": 15000 }
+      },
+      "id": "tr-get-projects-003",
+      "name": "Fetch Active Projects",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Split projects array into individual items for batch processing\nconst token = $('Authenticate').first().json.data.tokens.accessToken;\nconst projects = $input.first().json.data || [];\n\nreturn projects.map(project => ({\n  json: {\n    projectId: project._id,\n    projectName: project.name,\n    _accessToken: token\n  }\n}));"
+      },
+      "id": "tr-split-projects-004",
+      "name": "Split Projects",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/projects/{{ $json.projectId }}/tasks?status=todo&limit=200",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $json._accessToken }}" }
+          ]
+        },
+        "options": { "timeout": 10000 }
+      },
+      "id": "tr-get-tasks-005",
+      "name": "Fetch Project Tasks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1120, 400],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const token = $('Authenticate').first().json.data.tokens.accessToken;\nconst projectData = $('Split Projects').first().json;\nconst tasksResp = $input.first().json;\n\nconst tasks = tasksResp.data || [];\nconst now = new Date();\nnow.setHours(0, 0, 0, 0);\n\n// Identify tasks needing reminders\nconst taskReminders = tasks\n  .filter(task => task.dueDate && task.status !== 'done' && task.status !== 'cancelled')\n  .map(task => {\n    const dueDate = new Date(task.dueDate);\n    dueDate.setHours(0, 0, 0, 0);\n    const daysUntilDue = Math.floor((dueDate - now) / (1000 * 60 * 60 * 24));\n\n    let reminderType = null;\n    if (daysUntilDue < 0) reminderType = 'overdue';\n    else if (daysUntilDue === 0) reminderType = 'due_today';\n    else if (daysUntilDue === 1) reminderType = 'due_tomorrow';\n    else if (daysUntilDue <= 3) reminderType = 'due_soon';\n\n    return {\n      taskId: task._id,\n      taskTitle: task.title,\n      taskStatus: task.status,\n      taskPriority: task.priority,\n      dueDate: task.dueDate,\n      daysUntilDue,\n      reminderType,\n      assignees: task.assignees || [],\n      projectId: projectData.projectId,\n      projectName: projectData.projectName,\n      needsReminder: reminderType !== null\n    };\n  })\n  .filter(t => t.needsReminder);\n\nreturn taskReminders.map(t => ({ json: { ...t, _accessToken: token } }));"
+      },
+      "id": "tr-filter-tasks-006",
+      "name": "Filter Tasks Needing Reminders",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.assignees.length }}",
+              "rightValue": 0,
+              "operator": { "type": "number", "operation": "gt" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "tr-has-assignees-007",
+      "name": "Has Assignees?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1560, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const task = $input.first().json;\nconst now = new Date();\n\n// Group tasks per assignee for batch notification\nconst assigneeMap = {};\n\ntask.assignees.forEach(assignee => {\n  const userId = assignee._id;\n  const email = assignee.email;\n  const name = `${assignee.firstName} ${assignee.lastName}`;\n\n  if (!assigneeMap[userId]) {\n    assigneeMap[userId] = { userId, email, name, tasks: [] };\n  }\n  assigneeMap[userId].tasks.push(task);\n});\n\n// Generate reminder email content\nconst reminderTypeLabel = {\n  overdue: `🔴 OVERDUE (${Math.abs(task.daysUntilDue)} days past due)`,\n  due_today: '🟡 DUE TODAY',\n  due_tomorrow: '🟠 DUE TOMORROW',\n  due_soon: `⚪ DUE IN ${task.daysUntilDue} DAYS`\n};\n\nconst reminderLabel = reminderTypeLabel[task.reminderType] || 'Reminder';\n\nreturn Object.values(assigneeMap).map(assignee => ({\n  json: {\n    ...task,\n    assigneeEmail: assignee.email,\n    assigneeName: assignee.name,\n    reminderLabel,\n    emailSubject: `${reminderLabel}: \"${task.taskTitle}\" — ${task.projectName}`,\n    emailBody: `<h2>Task Reminder: ${reminderLabel}</h2>\n<table border='1' cellpadding='8' style='border-collapse:collapse;font-family:sans-serif;'>\n  <tr><td><strong>Task</strong></td><td>${task.taskTitle}</td></tr>\n  <tr><td><strong>Project</strong></td><td>${task.projectName}</td></tr>\n  <tr><td><strong>Priority</strong></td><td>${task.taskPriority?.toUpperCase()}</td></tr>\n  <tr><td><strong>Status</strong></td><td>${task.taskStatus}</td></tr>\n  <tr><td><strong>Due Date</strong></td><td>${new Date(task.dueDate).toLocaleDateString()}</td></tr>\n  <tr><td><strong>Days Until Due</strong></td><td>${task.daysUntilDue < 0 ? 'OVERDUE by ' + Math.abs(task.daysUntilDue) + ' days' : task.daysUntilDue + ' days remaining'}</td></tr>\n</table>\n<br>\n<p>Please update the task status in <a href='#'>Axom Nexus</a> once completed.</p>`\n  }\n}));"
+      },
+      "id": "tr-prepare-notif-008",
+      "name": "Prepare Notifications Per Assignee",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1780, 360]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM_EMAIL }}",
+        "toEmail": "={{ $json.assigneeEmail }}",
+        "subject": "={{ $json.emailSubject }}",
+        "emailType": "html",
+        "message": "={{ $json.emailBody }}",
+        "options": {}
+      },
+      "id": "tr-send-email-009",
+      "name": "Send Task Reminder Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [2000, 360],
+      "continueOnFail": true,
+      "credentials": {
+        "smtp": { "id": "smtp-credentials", "name": "Axom SMTP" }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/notifications",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Authorization", "value": "=Bearer {{ $json._accessToken }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  recipient: $json.assignees[0]?._id,\n  type: 'task_reminder',\n  title: 'Task Reminder',\n  body: $json.reminderLabel + ': ' + $json.taskTitle,\n  data: { taskId: $json.taskId, projectId: $json.projectId },\n  channels: ['in_app'],\n  link: '/projects/' + $json.projectId + '/tasks/' + $json.taskId\n}) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "tr-in-app-notif-010",
+      "name": "Send In-App Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2000, 540],
+      "continueOnFail": true
+    }
+  ],
+  "connections": {
+    "Daily 7AM Task Check": {
+      "main": [
+        [{ "node": "Authenticate", "type": "main", "index": 0 }]
+      ]
+    },
+    "Authenticate": {
+      "main": [
+        [{ "node": "Fetch Active Projects", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Active Projects": {
+      "main": [
+        [{ "node": "Split Projects", "type": "main", "index": 0 }]
+      ]
+    },
+    "Split Projects": {
+      "main": [
+        [{ "node": "Fetch Project Tasks", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Project Tasks": {
+      "main": [
+        [{ "node": "Filter Tasks Needing Reminders", "type": "main", "index": 0 }]
+      ]
+    },
+    "Filter Tasks Needing Reminders": {
+      "main": [
+        [{ "node": "Has Assignees?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Has Assignees?": {
+      "main": [
+        [{ "node": "Prepare Notifications Per Assignee", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Prepare Notifications Per Assignee": {
+      "main": [
+        [
+          { "node": "Send Task Reminder Email", "type": "main", "index": 0 },
+          { "node": "Send In-App Notification", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": "shared-error-handler-001",
+    "timezone": "Asia/Kolkata"
+  },
+  "id": "phase-b-task-reminder-006",
+  "tags": ["phase-b", "tasks", "reminders", "notifications"]
+}

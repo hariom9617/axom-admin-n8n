@@ -1,0 +1,90 @@
+{
+  "name": "SHARED — Auth Token Refresh",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "axom/auth/get-token",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "auth-webhook-001",
+      "name": "Get Token Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "axom-auth-token-refresh",
+      "credentials": {
+        "httpHeaderAuth": { "id": "axom-webhook-secret", "name": "Axom Webhook Secret" }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.AXOM_API_BASE_URL }}/auth/login",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"email\": \"{{ $env.AXOM_SERVICE_EMAIL }}\", \"password\": \"{{ $env.AXOM_SERVICE_PASSWORD }}\"}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "auth-login-002",
+      "name": "Login to Axom API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\n\nif (!response.success || !response.data?.tokens?.accessToken) {\n  throw new Error('Authentication failed: ' + JSON.stringify(response));\n}\n\nconst accessToken = response.data.tokens.accessToken;\nconst refreshToken = response.data.tokens.refreshToken;\nconst user = response.data.user;\n\n// Token expires in 15 min — we track for reference\nconst expiresAt = new Date(Date.now() + 14 * 60 * 1000).toISOString();\n\nreturn [{\n  json: {\n    accessToken,\n    refreshToken,\n    expiresAt,\n    userId: user._id,\n    organizationId: user.organization,\n    role: user.role,\n    bearerHeader: `Bearer ${accessToken}`\n  }\n}];"
+      },
+      "id": "auth-extract-003",
+      "name": "Extract Access Token",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, data: { accessToken: $json.accessToken, bearerHeader: $json.bearerHeader, expiresAt: $json.expiresAt, userId: $json.userId, organizationId: $json.organizationId } }) }}",
+        "options": {}
+      },
+      "id": "auth-respond-004",
+      "name": "Return Token",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [900, 300]
+    }
+  ],
+  "connections": {
+    "Get Token Webhook": {
+      "main": [
+        [{ "node": "Login to Axom API", "type": "main", "index": 0 }]
+      ]
+    },
+    "Login to Axom API": {
+      "main": [
+        [{ "node": "Extract Access Token", "type": "main", "index": 0 }]
+      ]
+    },
+    "Extract Access Token": {
+      "main": [
+        [{ "node": "Return Token", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "errorWorkflow": "shared-error-handler-001"
+  },
+  "id": "shared-auth-token-001",
+  "tags": ["shared", "authentication"]
+}
